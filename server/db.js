@@ -1,0 +1,95 @@
+// SQLite на томе Railway (/data). Ключ дублей — sends.key UNIQUE, пишется ДО отправки.
+const fs = require('fs');
+const path = require('path');
+const Database = require('better-sqlite3');
+
+function openDb(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const db = new Database(path.join(dir, 'whatsapp.db'));
+  db.pragma('journal_mode = WAL');
+  db.exec(`
+CREATE TABLE IF NOT EXISTS sends (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key TEXT UNIQUE NOT NULL,          -- kind:ref (в dry — dry|kind:ref)
+  kind TEXT NOT NULL,
+  ref TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  lang TEXT NOT NULL,
+  template TEXT NOT NULL,
+  params TEXT NOT NULL,              -- JSON
+  button TEXT,
+  meta TEXT,                         -- JSON: bookingId, startDate…
+  status TEXT NOT NULL,              -- scheduled | sending | sent | failed | dry | cancelled | stale
+  send_at TEXT NOT NULL,
+  attempts INTEGER DEFAULT 0,
+  provider_id TEXT,
+  delivery TEXT,                     -- sent | delivered | read | delivery_failed …
+  error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sends_due ON sends(status, send_at);
+CREATE INDEX IF NOT EXISTS sends_provider ON sends(provider_id);
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL, level TEXT NOT NULL, kind TEXT, ref TEXT, phone TEXT, msg TEXT NOT NULL, data TEXT
+);
+CREATE TABLE IF NOT EXISTS stoplist (phone TEXT PRIMARY KEY, reason TEXT, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS bad_numbers (phone TEXT PRIMARY KEY, code TEXT, detail TEXT, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS chats (phone TEXT PRIMARY KEY, last_inbound_at TEXT, last_echo_at TEXT, last_api_out_at TEXT);
+CREATE TABLE IF NOT EXISTS inbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, phone TEXT NOT NULL, text TEXT, msg_id TEXT,
+  status TEXT NOT NULL,              -- new | human | drafted | ai_stub | answered | skipped
+  draft TEXT, note TEXT
+);
+CREATE TABLE IF NOT EXISTS webhook_seen (id TEXT PRIMARY KEY, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+`);
+
+  const q = {
+    insertSend: db.prepare(`INSERT OR IGNORE INTO sends (key,kind,ref,phone,lang,template,params,button,meta,status,send_at,created_at,updated_at)
+      VALUES (@key,@kind,@ref,@phone,@lang,@template,@params,@button,@meta,@status,@send_at,@now,@now)`),
+    getSendByKey: db.prepare('SELECT * FROM sends WHERE key=?'),
+    getSend: db.prepare('SELECT * FROM sends WHERE id=?'),
+    due: db.prepare("SELECT * FROM sends WHERE status='scheduled' AND send_at<=? ORDER BY send_at LIMIT 50"),
+    claim: db.prepare("UPDATE sends SET status='sending', attempts=attempts+1, updated_at=? WHERE id=? AND status='scheduled'"),
+    setStatus: db.prepare('UPDATE sends SET status=?, error=?, updated_at=? WHERE id=?'),
+    reschedule: db.prepare("UPDATE sends SET status='scheduled', send_at=?, error=?, updated_at=? WHERE id=?"),
+    markSent: db.prepare("UPDATE sends SET status='sent', provider_id=?, delivery='queued', error=NULL, updated_at=? WHERE id=?"),
+    byProvider: db.prepare('SELECT * FROM sends WHERE provider_id=?'),
+    setDelivery: db.prepare('UPDATE sends SET delivery=?, error=COALESCE(?, error), updated_at=? WHERE id=?'),
+    recentSends: db.prepare('SELECT * FROM sends ORDER BY id DESC LIMIT ?'),
+    countByStatus: db.prepare('SELECT kind, status, delivery, COUNT(*) n FROM sends WHERE created_at>=? GROUP BY kind, status, delivery'),
+    stuck: db.prepare("SELECT * FROM sends WHERE status='sending' AND updated_at<?"),
+
+    event: db.prepare('INSERT INTO events (at,level,kind,ref,phone,msg,data) VALUES (?,?,?,?,?,?,?)'),
+    events: db.prepare('SELECT * FROM events ORDER BY id DESC LIMIT ?'),
+
+    stopGet: db.prepare('SELECT * FROM stoplist WHERE phone=?'),
+    stopAdd: db.prepare('INSERT OR REPLACE INTO stoplist (phone,reason,at) VALUES (?,?,?)'),
+    stopDel: db.prepare('DELETE FROM stoplist WHERE phone=?'),
+    stopAll: db.prepare('SELECT * FROM stoplist ORDER BY at DESC'),
+
+    badGet: db.prepare('SELECT * FROM bad_numbers WHERE phone=?'),
+    badAdd: db.prepare('INSERT OR REPLACE INTO bad_numbers (phone,code,detail,at) VALUES (?,?,?,?)'),
+    badDel: db.prepare('DELETE FROM bad_numbers WHERE phone=?'),
+    badAll: db.prepare('SELECT * FROM bad_numbers ORDER BY at DESC'),
+
+    chatGet: db.prepare('SELECT * FROM chats WHERE phone=?'),
+    chatUpsert: db.prepare(`INSERT INTO chats (phone,last_inbound_at,last_echo_at,last_api_out_at) VALUES (@phone,@inb,@echo,@out)
+      ON CONFLICT(phone) DO UPDATE SET
+        last_inbound_at=COALESCE(@inb,last_inbound_at), last_echo_at=COALESCE(@echo,last_echo_at), last_api_out_at=COALESCE(@out,last_api_out_at)`),
+
+    inboxAdd: db.prepare('INSERT INTO inbox (at,phone,text,msg_id,status) VALUES (?,?,?,?,?)'),
+    inboxSet: db.prepare('UPDATE inbox SET status=?, draft=COALESCE(?,draft), note=? WHERE id=?'),
+    inboxGet: db.prepare('SELECT * FROM inbox WHERE id=?'),
+    inboxRecent: db.prepare('SELECT * FROM inbox ORDER BY id DESC LIMIT ?'),
+
+    seen: db.prepare('INSERT OR IGNORE INTO webhook_seen (id,at) VALUES (?,?)'),
+    kvGet: db.prepare('SELECT v FROM kv WHERE k=?'),
+    kvSet: db.prepare('INSERT OR REPLACE INTO kv (k,v) VALUES (?,?)'),
+  };
+  return { db, q, close: () => db.close() };
+}
+
+module.exports = { openDb };

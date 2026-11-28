@@ -1,0 +1,102 @@
+// HTTP-входы целиком: /health, /wa/send, /wa/wix, /wa/webhook (подпись Telnyx), /admin.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { loadConfig } = require('../server/config');
+const { openDb } = require('../server/db');
+const { createService } = require('../server/service');
+const { createApp } = require('../server/app');
+const { createTelnyx } = require('../server/providers/telnyx');
+const { fakeWix } = require('./helpers');
+
+const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+const PUB = publicKey.export({ format: 'der', type: 'spki' }).subarray(12).toString('base64');
+
+async function boot(env = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ava-wa-app-'));
+  const cfg = loadConfig({ DATA_DIR: dir, WA_MODE: 'live', WA_KINDS: 'reminder,gift', WA_INTERNAL_TOKEN: 'int-tok', WA_WIX_SECRET: 'wix-sec', WA_ADMIN_KEY: 'adm',
+    TELNYX_API_KEY: 'k', TELNYX_FROM: '+972549928837', TELNYX_PUBLIC_KEY: PUB, ...env });
+  const store = openDb(dir);
+  const sent = [];
+  const provider = createTelnyx(cfg.TELNYX, { fetch: async (u, o) => { sent.push(JSON.parse(o.body)); return new Response(JSON.stringify({ data: { id: `m${sent.length}` } }), { status: 200 }); } });
+  const W = fakeWix();
+  const now = () => Date.parse('2026-12-03T12:40:00Z');
+  const service = createService({ cfg, store, provider, wix: W.api, now });
+  const app = createApp({ cfg, service, store, provider });
+  const srv = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  return { base, srv, W, sent, store, service, close: () => srv.close() };
+}
+const wait = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+
+test('/health без секретов', async () => {
+  const a = await boot();
+  const j = await (await fetch(`${a.base}/health`)).json();
+  assert.equal(j.ok, true); assert.equal(j.mode, 'live');
+  assert.doesNotMatch(JSON.stringify(j), /int-tok|wix-sec|adm"/);
+  a.close();
+});
+
+test('/wa/send: ключ обязателен; сертификат уходит; повтор — дубль; reminder через send нельзя', async () => {
+  const a = await boot();
+  const body = { kind: 'gift', ref: 'ord-1', to: '054-111-2233', lang: 'he', vars: { name: 'Dana Levi', what: '₪360', cardPath: 'abc123' } };
+  const post = (b, key) => fetch(`${a.base}/wa/send`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(key ? { 'x-wa-key': key } : {}) }, body: JSON.stringify(b) });
+  assert.equal((await post(body)).status, 401);
+  assert.equal((await post(body, 'wrong')).status, 401);
+  const r = await (await post(body, 'int-tok')).json();
+  assert.equal(r.status, 'scheduled');
+  await wait();
+  assert.equal(a.sent.length, 1);
+  assert.equal(a.sent[0].whatsapp_message.template.name, 'ava_gift_card');
+  assert.equal((await (await post(body, 'int-tok')).json()).status, 'duplicate');
+  assert.equal((await post({ ...body, kind: 'reminder' }, 'int-tok')).status, 400);
+  a.close();
+});
+
+test('/wa/wix: секрет, bookingId из query или тела', async () => {
+  const a = await boot();
+  const id = '22222222-2222-4222-8222-222222222222';
+  a.W.booking({ id, startDate: '2026-12-04T12:30:00.000Z' });
+  assert.equal((await fetch(`${a.base}/wa/wix?k=bad&kind=reminder&bookingId=${id}`)).status, 403);
+  const r1 = await (await fetch(`${a.base}/wa/wix?k=wix-sec&kind=reminder&bookingId=${id}`)).json();
+  assert.equal(r1.status, 'scheduled');
+  const r2 = await (await fetch(`${a.base}/wa/wix?k=wix-sec&kind=reminder`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: { booking: { id } } }) })).json();
+  assert.equal(r2.status, 'duplicate');
+  const r3 = await (await fetch(`${a.base}/wa/wix?k=wix-sec&kind=reminder`, { method: 'POST' })).json();
+  assert.equal(r3.reason, 'no bookingId');
+  a.close();
+});
+
+test('/wa/webhook: подпись обязательна; STOP → стоп-лист; echo → бот молчит', async () => {
+  const a = await boot();
+  const send = (obj, good = true) => {
+    const body = JSON.stringify(obj);
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = crypto.sign(null, Buffer.from(`${ts}|${body}`), good ? privateKey : crypto.generateKeyPairSync('ed25519').privateKey).toString('base64');
+    return fetch(`${a.base}/wa/webhook`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'telnyx-signature-ed25519': sig, 'telnyx-timestamp': ts }, body });
+  };
+  const stop = { data: { event_type: 'message.received', id: 'w1', occurred_at: '2026-12-03T12:40:00Z', payload: { direction: 'inbound', type: 'WHATSAPP', from: { phone_number: '+972541112233' }, to: [{ phone_number: '+972549928837' }], body: { type: 'text', text: { body: 'STOP' } } } } };
+  assert.equal((await send(stop, false)).status, 401);
+  await wait();
+  assert.equal(a.store.q.stopGet.get('+972541112233'), undefined);
+  assert.equal((await send(stop)).status, 200);
+  await wait();
+  assert.ok(a.store.q.stopGet.get('+972541112233'));
+  const echo = { data: { event_type: 'message.echo', id: 'w2', occurred_at: '2026-12-03T12:39:00Z', payload: { direction: 'outbound', origin: 'whatsapp_business_app', to: [{ phone_number: '+972541119999' }], body: { type: 'text', text: { body: 'ok' } } } } };
+  assert.equal((await send(echo)).status, 200);
+  await wait();
+  assert.ok(a.service.humanActive('+972541119999'));
+  a.close();
+});
+
+test('/admin: без ключа 401, с ключом — страница с режимом', async () => {
+  const a = await boot();
+  assert.equal((await fetch(`${a.base}/admin`)).status, 401);
+  const html = await (await fetch(`${a.base}/admin?k=adm`)).text();
+  assert.match(html, /AVA · WhatsApp/);
+  assert.match(html, /live/);
+  a.close();
+});

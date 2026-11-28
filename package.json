@@ -1,0 +1,20 @@
+{
+  "name": "ava-whatsapp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AVA — WhatsApp для клиентов: напоминание за 24 ч, сертификат покупателю (Telnyx, coexistence)",
+  "main": "server/index.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test --test-force-exit test/*.test.js",
+    "check": "node --check server/index.js && node -e \"require('./server/app')\""
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.7.0",
+    "express": "^4.21.2"
+  }
+}

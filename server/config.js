@@ -1,0 +1,66 @@
+// Настройки — только из переменных окружения (Railway → Variables). Значений-секретов в коде нет.
+const path = require('path');
+
+// Йом Кипур (день поста, Asia/Jerusalem). Блок: с 16:00 накануне до конца дня.
+// Сверить с hebcal.com перед каждым годом; переопределяется WA_BLOCK_DATES.
+const YOM_KIPPUR_DEFAULT = ['2026-09-21', '2027-10-11', '2028-09-30', '2029-09-19', '2030-10-07'];
+
+function list(v, def = []) {
+  if (v == null || String(v).trim() === '') return def;
+  return String(v).split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+function json(v, def) {
+  if (!v) return def;
+  try { return { ...def, ...JSON.parse(v) }; } catch { console.error('[config] неверный JSON, беру по умолчанию'); return def; }
+}
+
+function loadConfig(env = process.env) {
+  const mode = String(env.WA_MODE || 'dry').toLowerCase();
+  return {
+    VERSION: require('../package.json').version,
+    PORT: Number(env.PORT || 3000),
+    DATA_DIR: path.resolve(env.DATA_DIR || path.join(__dirname, '..', 'data')),
+    TIMEZONE: env.TIMEZONE || 'Asia/Jerusalem',
+
+    // off | dry | test | live. Неизвестное значение → dry (безопасно).
+    MODE: ['off', 'dry', 'test', 'live'].includes(mode) ? mode : 'dry',
+    KINDS: list(env.WA_KINDS, []),                     // какие виды включены: reminder,gift
+    TEST_ALLOWLIST: list(env.WA_TEST_ALLOWLIST, []),   // номера для режима test (любой формат)
+    AI: ['off', 'draft', 'on'].includes(String(env.WA_AI || 'off')) ? String(env.WA_AI || 'off') : 'off',
+    STOP_CONFIRM: String(env.WA_STOP_CONFIRM || 'on') !== 'off',
+
+    QUIET_START: env.WA_QUIET_START || '08:30',        // отправлять не раньше
+    QUIET_END: env.WA_QUIET_END || '21:00',            // и не позже
+    BLOCK_DATES: list(env.WA_BLOCK_DATES, YOM_KIPPUR_DEFAULT),
+    RECONCILE_AT: env.WA_RECONCILE_AT || '04:50',
+    HUMAN_SILENCE_HOURS: Number(env.WA_HUMAN_SILENCE_HOURS || 12),
+    NO_SHOW_LABEL: env.WA_NO_SHOW_LABEL || 'custom.ava-no-show-avto-8K8eq',
+    // Языковые коды шаблонов у Meta (he, en, ru). Если шаблон EN заведён как en_US — поменять здесь.
+    LANG_CODES: json(env.WA_LANG_CODES, { he: 'he', en: 'en', ru: 'ru' }),
+    DEFAULT_LANG: env.WA_DEFAULT_LANG || 'he',
+
+    // ключи входов
+    INTERNAL_TOKEN: env.WA_INTERNAL_TOKEN || '',       // POST /wa/send
+    WIX_SECRET: env.WA_WIX_SECRET || '',               // /wa/wix?k=
+    ADMIN_KEY: env.WA_ADMIN_KEY || '',                 // /admin?k=
+    OWNER_EMAIL: env.WA_OWNER_EMAIL || '',             // черновики ИИ (WA_AI=draft) — пока заглушка
+
+    PROVIDER: env.WA_PROVIDER || 'telnyx',
+    TELNYX: {
+      apiKey: env.TELNYX_API_KEY || '',
+      from: env.TELNYX_FROM || '',                     // номер студии в E.164
+      messagingProfileId: env.TELNYX_MESSAGING_PROFILE_ID || '',
+      publicKey: env.TELNYX_PUBLIC_KEY || '',          // ключ подписи вебхуков (Portal → Keys & Credentials)
+      base: env.TELNYX_API_BASE || 'https://api.telnyx.com',
+    },
+
+    WIX: {
+      apiKey: env.WIX_API_KEY || '',
+      siteId: env.WIX_SITE_ID || '61364f71-fe15-440e-8266-eab76ff186f1',
+      base: env.WIX_API_BASE || 'https://www.wixapis.com',
+    },
+  };
+}
+
+module.exports = { loadConfig, YOM_KIPPUR_DEFAULT };
