@@ -44,15 +44,18 @@ test('язык: локаль контакта → язык брони → пис
   assert.deepEqual(s.P.sent.map((x) => x.lang), ['ru', 'en', 'ru', 'he']);
 });
 
-test('тихие часы: бронь, сделанная в 22:30 на завтра 09:30 → напоминание в 08:30', async () => {
+test('поздняя бронь: 22:30 на завтра 09:30 — напоминание ушло бы в день сессии с «завтра» → не шлём', async () => {
   const s = setup({}, '2026-12-03T20:30:00Z'); // чт 22:30
   const id = 'b1111111-1111-4111-8111-111111111111';
-  s.W.booking({ id, startDate: '2026-12-04T07:30:00.000Z' }); // пт 09:30
-  const r = await s.service.handleWixReminder(id);
-  assert.equal(r.sendAt, '2026-12-04T06:30:00.000Z'); // 08:30
-  assert.equal(await s.service.processDue(), 0);
-  s.now.set('2026-12-04T06:30:00Z');
-  assert.equal(await s.service.processDue(), 1);
+  s.W.booking({ id, startDate: '2026-12-04T07:30:00.000Z' }); // пт 09:30; 08:30 — уже пятница
+  assert.equal((await s.service.handleWixReminder(id)).reason, 'not tomorrow');
+  // а бронь в чт 09:00 на пт 08:50+… (до сессии < 24 ч, отправка в чт) — напоминание уходит сразу, «завтра» верно
+  s.now.set('2026-12-03T08:00:00Z'); // чт 10:00
+  const id2 = 'b2222222-1111-4111-8111-111111111111';
+  s.W.booking({ id: id2, startDate: '2026-12-04T07:00:00.000Z', phone: '0541112290' }); // пт 09:00
+  const r = await s.service.handleWixReminder(id2);
+  assert.equal(r.status, 'scheduled');
+  assert.equal(r.sendAt, '2026-12-03T08:00:00.000Z');
 });
 
 test('слишком поздно: сессия через 20 минут — не шлём', async () => {

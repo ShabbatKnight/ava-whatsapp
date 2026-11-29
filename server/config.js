@@ -46,6 +46,13 @@ function loadConfig(env = process.env) {
     ADMIN_KEY: env.WA_ADMIN_KEY || '',                 // /admin?k=
     OWNER_EMAIL: env.WA_OWNER_EMAIL || '',             // черновики ИИ (WA_AI=draft) — пока заглушка
 
+    // подтверждение брони: строка о переносе и кнопка — только если до сессии в момент отправки ≥ N ч
+    // (бесплатный перенос — до 24 ч; запас 1 ч, чтобы клиент успел им воспользоваться)
+    CONFIRM_RESCHEDULE_MIN_H: Number(env.WA_CONFIRM_RESCHEDULE_MIN_H || 25),
+    RESCHEDULE_CUTOFF_H: Number(env.WA_RESCHEDULE_CUTOFF_H || 24),   // правило студии: бесплатный перенос до 24 ч
+    SITE_URL: (env.WA_SITE_URL || 'https://www.anivea.com').replace(/\/$/, ''),
+    STUDIO_WA: String(env.WA_STUDIO_WA || env.TELNYX_FROM || '+972549928837').replace(/\D/g, ''), // для wa.me на служебных страницах
+
     PROVIDER: env.WA_PROVIDER || 'telnyx',
     TELNYX: {
       apiKey: env.TELNYX_API_KEY || '',

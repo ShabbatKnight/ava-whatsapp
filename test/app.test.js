@@ -100,3 +100,37 @@ test('/admin: без ключа 401, с ключом — страница с р�
   assert.match(html, /live/);
   a.close();
 });
+
+test('/wa/wix?kind=confirm → подтверждение; /b/<код> → 302 на страницу переноса Wix; плохой код — 404; < 24 ч — страница', async () => {
+  const a = await boot({ WA_KINDS: 'reminder,confirm' });
+  const id = '88888888-2222-4222-8222-222222222222';
+  a.W.booking({ id, startDate: '2026-12-06T10:00:00.000Z', locale: 'he' });
+  const r1 = await (await fetch(`${a.base}/wa/wix?k=wix-sec&kind=confirm&bookingId=${id}`, { method: 'POST' })).json();
+  assert.equal(r1.status, 'scheduled');
+  assert.equal(r1.key, `confirm:${id}`);
+  const r2 = await (await fetch(`${a.base}/wa/wix?k=wix-sec&kind=confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ booking: { id } }) })).json();
+  assert.equal(r2.status, 'duplicate');
+  await wait();
+  assert.equal(a.sent.length, 1);
+  const tpl = a.sent[0].whatsapp_message.template;
+  assert.equal(tpl.name, 'ava_booking_confirmed');
+  const code = a.store.q.getSendByKey.get(`confirm:${id}`).button;
+  assert.equal(JSON.stringify(tpl).includes(code), true); // код ушёл параметром URL-кнопки
+
+  const go = await fetch(`${a.base}/b/${code}`, { redirect: 'manual' });
+  assert.equal(go.status, 302);
+  assert.match(go.headers.get('location'), /^https:\/\/www\.managewixbooking\.com\/booking\/tok_88888888_1\?locale=he&language=he&msid=61364f71-fe15-440e-8266-eab76ff186f1&rescheduleUrl=https%3A%2F%2Fwww\.anivea\.com%2Fhe%2Fbooking-calendar%2Ffull-body%3FbookingId%3D8888/);
+  assert.equal(go.headers.get('cache-control'), 'no-store');
+
+  assert.equal((await fetch(`${a.base}/b/x`)).status, 404);
+  assert.equal((await fetch(`${a.base}/b/AAAAAAAAAAAAAAAAAAAAAA`)).status, 404);
+
+  a.W.bookings.get(id).startDate = '2026-12-04T10:00:00.000Z'; // перенесли на завтра: до сессии < 24 ч
+  const late = await fetch(`${a.base}/b/${code}`, { redirect: 'manual' });
+  assert.equal(late.status, 200);
+  const html = await late.text();
+  assert.match(html, /dir="rtl"/);
+  assert.match(html, /עד 24 שעות/);
+  assert.match(html, /https:\/\/wa\.me\/972549928837/);
+  a.close();
+});

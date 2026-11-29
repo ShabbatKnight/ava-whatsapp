@@ -21,6 +21,42 @@ function findValue(obj, names, depth = 0) {
   return null;
 }
 
+// Служебные страницы кнопки «выбрать новое время», когда перенести через Wix нельзя или не получилось
+const PAGES = {
+  late: {
+    he: ['לא ניתן להעביר את הסשן באופן עצמאי', 'שינוי מועד ללא עלות אפשרי עד 24 שעות לפני הסשן. כתבו לנו בוואטסאפ ונבדוק מה אפשר לעשות.'],
+    en: ["This session can't be moved online anymore", 'Free rescheduling is available up to 24 hours before the session. Message us on WhatsApp and we will see what we can do.'],
+    ru: ['Перенести съёмку онлайн уже нельзя', 'Бесплатный перенос возможен не позднее чем за 24 часа до начала. Напишите нам в WhatsApp — посмотрим, что можно сделать.'],
+  },
+  inactive: {
+    he: ['ההזמנה הזו כבר לא פעילה', 'אם ההזמנה בוטלה או שהסשן כבר עבר — אפשר להזמין מועד חדש באתר או לכתוב לנו בוואטסאפ.'],
+    en: ['This booking is no longer active', 'If it was cancelled or the session has passed, you can book a new time on our site or message us on WhatsApp.'],
+    ru: ['Эта запись уже неактивна', 'Если запись отменена или съёмка уже прошла — запишитесь заново на сайте или напишите нам в WhatsApp.'],
+  },
+  chat: {
+    he: ['לא הצלחנו לפתוח את דף שינוי המועד', 'כתבו לנו בוואטסאפ את המועד שנוח לכם ונעביר את הסשן.'],
+    en: ["We couldn't open the rescheduling page", 'Message us on WhatsApp with a time that suits you and we will move your session.'],
+    ru: ['Не получилось открыть страницу переноса', 'Напишите нам в WhatsApp удобное время — перенесём съёмку.'],
+  },
+  notfound: {
+    he: ['הקישור לא נמצא', 'כתבו לנו בוואטסאפ ונעזור.'],
+    en: ['Link not found', 'Message us on WhatsApp and we will help.'],
+    ru: ['Ссылка не найдена', 'Напишите нам в WhatsApp — поможем.'],
+  },
+};
+const BTN = { he: ['כתבו לנו בוואטסאפ', 'להזמנה באתר'], en: ['Message us on WhatsApp', 'Book on the site'], ru: ['Написать в WhatsApp', 'Записаться на сайте'] };
+const escHtml = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function infoPage(kind, lang, cfg) {
+  const l = ['he', 'en', 'ru'].includes(lang) ? lang : 'he';
+  const [title, text] = (PAGES[kind] || PAGES.chat)[l];
+  const book = `${cfg.SITE_URL}${l === 'en' ? '' : `/${l}`}/book-online`;
+  return `<!DOCTYPE html><html lang="${l}" dir="${l === 'he' ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>AVA</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:440px;margin:12vh auto;padding:0 20px;color:#111;line-height:1.5}h1{font-size:22px}a{display:block;text-align:center;padding:14px;margin:12px 0;border-radius:10px;text-decoration:none}.p{background:#111;color:#fff}.s{border:1px solid #111;color:#111}</style></head>
+<body><p><b>self / AVA / photography</b></p><h1>${escHtml(title)}</h1><p>${escHtml(text)}</p>
+<a class="p" href="https://wa.me/${escHtml(cfg.STUDIO_WA)}">${escHtml(BTN[l][0])}</a>${kind === 'inactive' ? `<a class="s" href="${escHtml(book)}">${escHtml(BTN[l][1])}</a>` : ''}</body></html>`;
+}
+
 function createApp({ cfg, service, store, provider }) {
   const app = express();
   app.disable('x-powered-by');
@@ -66,17 +102,32 @@ function createApp({ cfg, service, store, provider }) {
     if (!cfg.WIX_SECRET || !safeEq(req.query.k, cfg.WIX_SECRET)) return res.status(403).json({ ok: false });
     const kind = String(req.query.kind || (req.body && req.body.kind) || '');
     const bookingId = String(req.query.bookingId || findValue(req.body, ['bookingId', 'booking_id']) || '');
-    if (kind !== 'reminder') return res.json({ ok: false, status: 'skipped', reason: `вид ${kind} через Wix ещё не сделан` });
+    const handlers = { reminder: service.handleWixReminder, confirm: service.handleWixConfirm };
+    if (!handlers[kind]) return res.json({ ok: false, status: 'skipped', reason: `вид ${kind} через Wix ещё не сделан` });
     if (!/^[0-9a-f-]{36}$/i.test(bookingId)) {
       service.log('warn', 'Wix: нет bookingId в запросе', { kind });
       return res.json({ ok: false, status: 'skipped', reason: 'no bookingId' }); // 200 — чтобы Wix не повторял
     }
     try {
-      res.json(await service.handleWixReminder(bookingId));
+      res.json(await handlers[kind](bookingId));
     } catch (e) {
       service.log('error', `Wix: ${e.message}`, { kind, ref: bookingId });
       res.json({ ok: false, status: 'error', reason: 'wix read failed — ночная сверка подхватит' });
     }
+  });
+
+  // ---------- кнопка «выбрать новое время» из подтверждения брони ----------
+  // Открыта: код 128 бит, сам по себе ничего не даёт, кроме перехода на страницу переноса этой брони.
+  app.get('/b/:code', async (req, res) => {
+    res.set('Cache-Control', 'no-store').set('Referrer-Policy', 'no-referrer');
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(req.params.code)) return res.status(404).send(infoPage('notfound', cfg.DEFAULT_LANG, cfg));
+    let r;
+    try { r = await service.resolveReschedule(req.params.code); } catch (e) {
+      service.log('error', `перенос: ${e.message}`);
+      r = { page: 'chat', lang: cfg.DEFAULT_LANG };
+    }
+    if (r.url) return res.redirect(302, r.url);
+    res.status(r.page === 'notfound' ? 404 : 200).send(infoPage(r.page, r.lang, cfg));
   });
 
   // ---------- админка ----------

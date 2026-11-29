@@ -29,6 +29,7 @@ function createWix({ apiKey, siteId, base }, fetchImpl = (...a) => fetch(...a)) 
       // NOT_ATTENDED = no-show. Точное имя поля в ответе не проверено на живом сайте — читаем оба варианта
       attendance: x.attendance?.status || x.attendanceInfo?.attendanceStatus || x.attendanceInfo?.status || null,
       service: b.bookedEntity?.title || '',
+      serviceId: b.bookedEntity?.slot?.serviceId || '',
     };
   }
 
@@ -71,7 +72,27 @@ function createWix({ apiKey, siteId, base }, fetchImpl = (...a) => fetch(...a)) 
     };
   }
 
-  return { getBooking, bookingsBetween, getContact };
+  // Токен анонимных действий с бронью (просмотр / перенос / отмена без входа). Нужен ключ с правом
+  // Manage Bookings. docs: GET /bookings/v1/anonymous-bookings/{bookingId}/token → { token }
+  async function getAnonymousToken(bookingId) {
+    const j = await call(`/bookings/v1/anonymous-bookings/${encodeURIComponent(bookingId)}/token`);
+    if (!j.token) throw new Error('Wix: пустой токен');
+    return j.token;
+  }
+
+  // Слаг услуги для страницы /booking-calendar/<слаг>?bookingId= (так её строит само письмо Wix).
+  // docs: GET /bookings/v2/services/{serviceId} → service.mainSlug.name. Слаги меняются редко — кэш в памяти.
+  const slugs = new Map();
+  async function getServiceSlug(serviceId) {
+    if (!serviceId) return null;
+    if (slugs.has(serviceId)) return slugs.get(serviceId);
+    const j = await call(`/bookings/v2/services/${encodeURIComponent(serviceId)}`);
+    const slug = j.service?.mainSlug?.name || null;
+    if (slug) slugs.set(serviceId, slug);
+    return slug;
+  }
+
+  return { getBooking, bookingsBetween, getContact, getAnonymousToken, getServiceSlug };
 }
 
 module.exports = { createWix };

@@ -1,4 +1,5 @@
 // Ядро: постановка в очередь, проверки, отправка, напоминания, вебхук, стоп-лист, задел под ИИ.
+const crypto = require('crypto');
 const { toE164, mask } = require('./phone');
 const { KINDS, render, pickLang, langFromName } = require('./templates');
 const T = require('./time');
@@ -70,8 +71,9 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     const sendAt = T.nextAllowed(new Date(job.sendAt || now()), timeOpts(def.category === 'MARKETING'));
     const dry = cfg.MODE === 'dry';
     const key = `${dry ? 'dry|' : ''}${job.kind}:${job.ref}`;
+    const template = built.template || def.template;
     const row = {
-      key, kind: job.kind, ref: job.ref, phone, lang, template: def.template,
+      key, kind: job.kind, ref: job.ref, phone, lang, template,
       params: JSON.stringify(built.params), button: built.button, meta: job.meta ? JSON.stringify(job.meta) : null,
       status: dry ? 'dry' : 'scheduled', send_at: sendAt.toISOString(), now: iso(),
     };
@@ -81,8 +83,8 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       log('info', 'дубль: уже есть', ctx);
       return { ok: true, status: 'duplicate', key };
     }
-    const preview = render(def.template, lang, built.params);
-    log('info', dry ? `DRY: ушло бы ${sendAt.toISOString()} шаблон ${def.template}/${lang}` : `в очереди на ${sendAt.toISOString()}`,
+    const preview = render(template, lang, built.params);
+    log('info', dry ? `DRY: ушло бы ${sendAt.toISOString()} шаблон ${template}/${lang}` : `в очереди на ${sendAt.toISOString()}`,
       { ...ctx, data: { preview, button: built.button } });
     if (!dry && sendAt.getTime() <= now()) setImmediate(() => processDue().catch((e) => log('error', `processDue: ${e.message}`)));
     return { ok: true, status: row.status, key, sendAt: row.send_at };
@@ -98,13 +100,37 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       if (b.startDate !== meta.startDate) return 'время брони изменилось (stale)';
       if (Date.parse(b.startDate) <= now()) return 'сессия уже началась';
       if (b.attendance === 'NOT_ATTENDED') return 'no-show';
+      if (confirmSoonCovers(b)) return 'уже ушло подтверждение без строки о переносе (в нём есть всё)';
       if (b.contactId) {
         const c = await wix.getContact(b.contactId);
         if (c && c.labels.includes(cfg.NO_SHOW_LABEL)) return 'метка no-show';
       }
       return null;
     },
+    // Подтверждение брони: перед отправкой бронь ещё жива и время то же. Если ждали долго (тихие часы,
+    // сбой Wix) и до сессии стало меньше CONFIRM_RESCHEDULE_MIN_H — шлём вариант без строки о переносе.
+    async confirm(row) {
+      const meta = JSON.parse(row.meta || '{}');
+      const b = await wix.getBooking(meta.bookingId);
+      if (!b) return 'бронь не найдена';
+      if (b.status !== 'CONFIRMED') return `бронь ${b.status}`;
+      if (b.startDate !== meta.startDate) return 'время брони изменилось (stale) — Wix сам пришлёт письмо о переносе';
+      const start = Date.parse(b.startDate);
+      if (start <= now()) return 'сессия уже началась';
+      if (row.template === 'ava_booking_confirmed' && start - now() < cfg.CONFIRM_RESCHEDULE_MIN_H * 3600e3) {
+        return { template: 'ava_booking_confirmed_soon', button: null, why: `до сессии < ${cfg.CONFIRM_RESCHEDULE_MIN_H} ч — вариант без переноса` };
+      }
+      return null;
+    },
   };
+
+  // Ушло (или стоит в очереди) подтверждение без строки о переносе на это же время → напоминание лишнее:
+  // в подтверждении уже дата, время и адрес, и до сессии меньше суток.
+  function confirmSoonCovers(b) {
+    const c = q.getSendByKey.get(`${cfg.MODE === 'dry' ? 'dry|' : ''}confirm:${b.id}`);
+    if (!c || !['scheduled', 'sending', 'sent', 'dry'].includes(c.status) || c.template !== 'ava_booking_confirmed_soon') return false;
+    return JSON.parse(c.meta || '{}').startDate === b.startDate;
+  }
 
   let busy = false;
   async function processDue() {
@@ -131,7 +157,11 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
             else { store.db.prepare('UPDATE sends SET attempts=attempts+1, send_at=?, error=? WHERE id=?').run(iso(now() + 10 * 60e3), e.message, row.id); }
             continue;
           }
-          if (bad) {
+          if (bad && typeof bad === 'object') { // смена шаблона (confirm → confirm_soon), параметры те же
+            q.switchTemplate.run(bad.template, bad.button, bad.why, iso(), row.id);
+            row.template = bad.template; row.button = bad.button;
+            log('info', `шаблон заменён на ${bad.template}: ${bad.why}`, ctx);
+          } else if (bad) {
             q.setStatus.run(bad.includes('stale') ? 'stale' : 'cancelled', bad, iso(), row.id);
             log('info', `отменено перед отправкой: ${bad}`, ctx);
             continue;
@@ -166,25 +196,102 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     if (!start || start <= now()) { log('info', `пропуск: сессия в прошлом (${source})`, ctx); return { ok: true, status: 'skipped', reason: 'past' }; }
     if (b.attendance === 'NOT_ATTENDED') { log('info', 'пропуск: no-show', ctx); return { ok: true, status: 'skipped', reason: 'no-show' }; }
 
-    let contact = null;
-    try { contact = b.contactId ? await wix.getContact(b.contactId) : null; } catch (e) { log('warn', `контакт не прочитан: ${e.message}`, ctx); }
-    if (contact && contact.labels.includes(cfg.NO_SHOW_LABEL)) { log('info', 'пропуск: метка no-show', ctx); return { ok: true, status: 'skipped', reason: 'no-show label' }; }
-
-    const phone = b.phone || contact?.phone || '';
-    const country = b.phone ? b.countryCode : (contact?.phoneCountry || 'IL');
-    const name = [b.firstName, b.lastName].filter(Boolean).join(' ');
-    const lang = pickLang(contact?.locale, b.language) || langFromName(name) || cfg.DEFAULT_LANG;
+    const who = await whoFor(b, ctx);
+    if (who.contact && who.contact.labels.includes(cfg.NO_SHOW_LABEL)) { log('info', 'пропуск: метка no-show', ctx); return { ok: true, status: 'skipped', reason: 'no-show label' }; }
+    const { phone, country, name, lang } = who;
 
     // отправка — когда Wix сам шлёт письмо «завтра» (start − 24 ч), но не раньше «сейчас» и только в разрешённые часы
     const want = Math.max(start - 24 * 3600e3, now());
     const sendAt = T.nextAllowed(new Date(want), timeOpts(false));
     if (sendAt.getTime() > start - 30 * 60e3) { log('info', 'пропуск: слишком поздно для напоминания', ctx); return { ok: true, status: 'skipped', reason: 'too late' }; }
+    // в тексте «мחר / tomorrow / завтра»: если сообщение уйдёт в день сессии (поздняя бронь) — не шлём,
+    // такую бронь закрывает подтверждение без строки о переносе
+    const sendDay = T.parts(sendAt, cfg.TIMEZONE).ymd;
+    if (T.addDays(sendDay, 1) !== T.parts(new Date(start), cfg.TIMEZONE).ymd) { log('info', 'пропуск: сессия не завтра относительно отправки', ctx); return { ok: true, status: 'skipped', reason: 'not tomorrow' }; }
+    if (confirmSoonCovers(b)) { log('info', 'пропуск: уже есть подтверждение без строки о переносе', ctx); return { ok: true, status: 'skipped', reason: 'confirm covers' }; }
 
     return enqueue({
       kind: 'reminder', ref: `${b.id}:${b.startDate}`, phone, country, lang,
       vars: { name, start: b.startDate }, sendAt: sendAt.toISOString(),
       meta: { bookingId: b.id, startDate: b.startDate, source },
     });
+  }
+
+  // телефон, страна, имя, язык брони — общее для напоминания и подтверждения
+  async function whoFor(b, ctx) {
+    let contact = null;
+    try { contact = b.contactId ? await wix.getContact(b.contactId) : null; } catch (e) { log('warn', `контакт не прочитан: ${e.message}`, ctx); }
+    const name = [b.firstName, b.lastName].filter(Boolean).join(' ');
+    return {
+      contact,
+      phone: b.phone || contact?.phone || '',
+      country: b.phone ? b.countryCode : (contact?.phoneCountry || 'IL'),
+      name,
+      lang: pickLang(contact?.locale, b.language) || langFromName(name) || cfg.DEFAULT_LANG,
+    };
+  }
+
+  // ---------- подтверждение брони (Wix «Thanks for booking!» b2a6b0b6 → /wa/wix?kind=confirm) ----------
+  async function planConfirm(b, source) {
+    if (!b || !b.id) return { ok: false, status: 'error', reason: 'нет брони' };
+    const ctx = { kind: 'confirm', ref: b.id };
+    if (b.status !== 'CONFIRMED') { log('info', `пропуск: бронь ${b.status} (${source})`, ctx); return { ok: true, status: 'skipped', reason: `booking ${b.status}` }; }
+    const start = Date.parse(b.startDate);
+    if (!start || start <= now()) { log('info', `пропуск: сессия в прошлом (${source})`, ctx); return { ok: true, status: 'skipped', reason: 'past' }; }
+
+    const { phone, country, name, lang } = await whoFor(b, ctx);
+    // сразу, но в разрешённые часы: ночная бронь — в 08:30
+    const sendAt = T.nextAllowed(new Date(now()), timeOpts(false));
+    if (sendAt.getTime() > start - 30 * 60e3) { log('info', 'пропуск: слишком поздно для подтверждения', ctx); return { ok: true, status: 'skipped', reason: 'too late' }; }
+    // строка о переносе и кнопка — только если клиент реально успеет перенести бесплатно (≥ 25 ч до сессии)
+    const variant = start - sendAt.getTime() >= cfg.CONFIRM_RESCHEDULE_MIN_H * 3600e3 ? 'full' : 'soon';
+    const code = variant === 'full' ? crypto.randomBytes(16).toString('base64url') : null; // 22 знака
+
+    const r = enqueue({
+      kind: 'confirm', ref: b.id, phone, country, lang,
+      vars: { name, start: b.startDate, variant, code }, sendAt: sendAt.toISOString(),
+      meta: { bookingId: b.id, startDate: b.startDate, variant, source },
+    });
+    if (code && (r.status === 'scheduled' || r.status === 'dry')) q.linkAdd.run(code, b.id, lang, iso());
+    return r;
+  }
+
+  async function handleWixConfirm(bookingId) {
+    const b = await wix.getBooking(bookingId);
+    if (!b) { log('warn', 'бронь не найдена в Wix', { kind: 'confirm', ref: bookingId }); return { ok: true, status: 'skipped', reason: 'booking not found' }; }
+    return planConfirm(b, 'wix');
+  }
+
+  /**
+   * Кнопка «выбрать новое время»: /b/<code>. Ссылка строится в момент нажатия — по свежей брони.
+   * Как в системном письме Wix «Booking confirmed» (кнопка Manage Booking, проверено по письму 8.10.2026):
+   *   https://www.managewixbooking.com/booking/<токен>?locale=&language=&msid=<siteId>&rescheduleUrl=<сайт>/booking-calendar/<слаг>?bookingId=<id>
+   * → { url } для редиректа или { page: 'late'|'inactive'|'chat'|'notfound', lang }.
+   */
+  async function resolveReschedule(code) {
+    const link = q.linkGet.get(String(code || ''));
+    if (!link) return { page: 'notfound', lang: cfg.DEFAULT_LANG };
+    const { lang } = link;
+    const ctx = { kind: 'confirm', ref: link.booking_id };
+    const done = (res, target) => { q.linkClick.run(iso(), target, link.code); log('info', `кнопка переноса → ${target}`, ctx); return { ...res, lang }; };
+    let b;
+    try { b = await wix.getBooking(link.booking_id); } catch (e) { log('warn', `перенос: Wix недоступен: ${e.message}`, ctx); return done({ page: 'chat' }, 'chat (Wix недоступен)'); }
+    if (!b || b.status !== 'CONFIRMED' || Date.parse(b.startDate) <= now()) return done({ page: 'inactive' }, `inactive (${b ? b.status : 'нет брони'})`);
+    if (Date.parse(b.startDate) - now() < cfg.RESCHEDULE_CUTOFF_H * 3600e3) return done({ page: 'late' }, 'late (< 24 ч)');
+
+    const prefix = lang === 'en' ? '' : `/${lang}`;
+    let slug = null;
+    try { slug = await wix.getServiceSlug(b.serviceId); } catch (e) { log('warn', `перенос: слаг услуги не прочитан: ${e.message}`, ctx); }
+    const calendar = slug ? `${cfg.SITE_URL}${prefix}/booking-calendar/${encodeURIComponent(slug)}?bookingId=${encodeURIComponent(b.id)}` : null;
+    try {
+      const token = await wix.getAnonymousToken(b.id);
+      if (calendar) {
+        const qs = new URLSearchParams({ locale: lang, language: lang, msid: cfg.WIX.siteId, rescheduleUrl: calendar });
+        return done({ url: `https://www.managewixbooking.com/booking/${encodeURIComponent(token)}?${qs}` }, 'manage');
+      }
+    } catch (e) { log('warn', `перенос: токен Wix не получен: ${e.message}`, ctx); }
+    if (calendar) return done({ url: calendar }, 'calendar');
+    return done({ page: 'chat' }, 'chat (нет слага услуги)');
   }
 
   async function handleWixReminder(bookingId) {
@@ -325,7 +432,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     };
   }
 
-  return { enqueue, processDue, planReminder, handleWixReminder, reconcile, reconcileDue, handleEvents, handleInbox,
+  return { enqueue, processDue, planReminder, handleWixReminder, planConfirm, handleWixConfirm, resolveReschedule, reconcile, reconcileDue, handleEvents, handleInbox,
     sendText, windowOpen, humanActive, unstop, stats, log, isStop };
 }
 

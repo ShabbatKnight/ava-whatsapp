@@ -15,7 +15,7 @@ function clock(isoStart) {
 }
 
 function fakeWix() {
-  const W = { bookings: new Map(), contacts: new Map(), calls: 0, fail: false };
+  const W = { bookings: new Map(), contacts: new Map(), calls: 0, fail: false, tokenFail: false, slugs: { 'svc-full': 'full-body' }, tokens: 0 };
   W.api = {
     async getBooking(id) { W.calls++; if (W.fail) throw new Error('Wix down'); return W.bookings.get(id) || null; },
     async bookingsBetween(from, to) {
@@ -23,10 +23,12 @@ function fakeWix() {
       return [...W.bookings.values()].filter((b) => b.startDate >= from && b.startDate < to);
     },
     async getContact(id) { return W.contacts.get(id) || null; },
+    async getAnonymousToken(id) { if (W.tokenFail) throw new Error('Wix 403'); W.tokens++; return `tok_${id.slice(0, 8)}_${W.tokens}`; },
+    async getServiceSlug(sid) { return W.slugs[sid] || null; },
   };
   W.booking = (o) => {
     const b = { id: o.id, status: o.status || 'CONFIRMED', startDate: o.startDate, firstName: o.firstName || 'Dana', lastName: o.lastName || 'Levi',
-      phone: o.phone === undefined ? '054-111-2233' : o.phone, countryCode: 'IL', contactId: o.contactId || `c-${o.id}`, language: o.language || null, attendance: o.attendance || null };
+      phone: o.phone === undefined ? '054-111-2233' : o.phone, countryCode: 'IL', contactId: o.contactId || `c-${o.id}`, language: o.language || null, attendance: o.attendance || null, serviceId: o.serviceId === undefined ? 'svc-full' : o.serviceId };
     W.bookings.set(b.id, b);
     W.contacts.set(b.contactId, { id: b.contactId, locale: o.locale || null, labels: o.labels || [], phone: '', phoneCountry: 'IL' });
     return b;
