@@ -44,6 +44,11 @@ CREATE TABLE IF NOT EXISTS inbox (
 );
 CREATE TABLE IF NOT EXISTS webhook_seen (id TEXT PRIMARY KEY, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+-- коды кнопки «выбрать новое время» (confirm): /b/<code> → бронь; сама ссылка Wix строится в момент нажатия
+CREATE TABLE IF NOT EXISTS links (
+  code TEXT PRIMARY KEY, booking_id TEXT NOT NULL, lang TEXT NOT NULL, created_at TEXT NOT NULL,
+  clicks INTEGER DEFAULT 0, last_click_at TEXT, last_target TEXT
+);
 `);
 
   const q = {
@@ -88,6 +93,11 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
     seen: db.prepare('INSERT OR IGNORE INTO webhook_seen (id,at) VALUES (?,?)'),
     kvGet: db.prepare('SELECT v FROM kv WHERE k=?'),
     kvSet: db.prepare('INSERT OR REPLACE INTO kv (k,v) VALUES (?,?)'),
+
+    switchTemplate: db.prepare('UPDATE sends SET template=?, button=?, error=?, updated_at=? WHERE id=?'),
+    linkAdd: db.prepare('INSERT OR IGNORE INTO links (code,booking_id,lang,created_at) VALUES (?,?,?,?)'),
+    linkGet: db.prepare('SELECT * FROM links WHERE code=?'),
+    linkClick: db.prepare('UPDATE links SET clicks=clicks+1, last_click_at=?, last_target=? WHERE code=?'),
   };
   return { db, q, close: () => db.close() };
 }

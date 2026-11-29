@@ -8,6 +8,18 @@ const TEXTS = {
     en: "Hi {{1}}, we're looking forward to seeing you tomorrow, {{2}} at {{3}}, at AVA self-photo studio 📸\nHaTachana compound, behind the Soho store. Our team will meet you and show you everything.\nRunning late? Just reply here.",
     ru: 'Здравствуйте, {{1}}! Ждём вас завтра, {{2}} в {{3}}, в студии самостоятельной фотосъёмки AVA 📸\nМитхам ха-Тахана, за магазином Soho. Администратор встретит и всё покажет.\nЗадерживаетесь? Напишите нам сюда.',
   },
+  // ЧЕРНОВИК 29.11.2026 — подтверждение брони (решение Влада 28.11): до сессии ≥ 25 ч, строка о переносе + кнопка
+  ava_booking_confirmed: {
+    he: 'היי {{1}}, ההזמנה שלכם אושרה! מחכים לכם {{2}} בשעה {{3}} בסטודיו AVA לצילום עצמי 📸\nמתחם התחנה, מאחורי חנות Soho.\nאפשר להעביר את הסשן למועד אחר ללא עלות עד 24 שעות לפני תחילתו — בכפתור למטה.',
+    en: 'Hi {{1}}, your booking is confirmed! We look forward to seeing you on {{2}} at {{3}} at AVA self-photo studio 📸\nHaTachana compound, behind the Soho store.\nYou can move your session to another time free of charge up to 24 hours before it starts — just use the button below.',
+    ru: 'Здравствуйте, {{1}}! Ваша запись подтверждена. Ждём вас {{2}} в {{3}} в студии самостоятельной фотосъёмки AVA 📸\nМитхам ха-Тахана, за магазином Soho.\nПеренести съёмку на другое время можно бесплатно не позднее чем за 24 часа до начала — кнопкой ниже.',
+  },
+  // ЧЕРНОВИК 29.11.2026 — подтверждение, когда до сессии < 25 ч: бесплатный перенос уже (почти) недоступен — без строки о переносе
+  ava_booking_confirmed_soon: {
+    he: 'היי {{1}}, ההזמנה שלכם אושרה! מחכים לכם {{2}} בשעה {{3}} בסטודיו AVA לצילום עצמי 📸\nמתחם התחנה, מאחורי חנות Soho. הצוות יקבל אתכם ויסביר הכל.\nשאלות או שינויים? כתבו לנו כאן.',
+    en: "Hi {{1}}, your booking is confirmed! We look forward to seeing you on {{2}} at {{3}} at AVA self-photo studio 📸\nHaTachana compound, behind the Soho store. Our team will meet you and show you everything.\nQuestions or changes? Just reply here.",
+    ru: 'Здравствуйте, {{1}}! Ваша запись подтверждена. Ждём вас {{2}} в {{3}} в студии самостоятельной фотосъёмки AVA 📸\nМитхам ха-Тахана, за магазином Soho. Администратор встретит и всё покажет.\nВопросы или изменения? Напишите нам сюда.',
+  },
   // ЧЕРНОВИК 28.11.2026 — нужен «да» Влада на тексты до подачи в Meta
   ava_gift_card: {
     he: 'היי {{1}}, תודה על הרכישה! 🎁\nשובר המתנה שלכם לסטודיו AVA מוכן: {{2}}.\nפתחו אותו בכפתור למטה, שמרו את התמונה והעבירו למי שאתם מעניקים — בוואטסאפ, מודפס, איך שנוח.',
@@ -19,11 +31,17 @@ const TEXTS = {
 const FOOTERS = {
   ava_session_reminder: { he: 'AVA · צילום עצמי', en: 'AVA · self-photo studio', ru: 'AVA · студия селф-фото' },
   ava_gift_card: { he: 'AVA · צילום עצמי', en: 'AVA · self-photo studio', ru: 'AVA · студия селф-фото' },
+  ava_booking_confirmed: { he: 'AVA · צילום עצמי', en: 'AVA · self-photo studio', ru: 'AVA · студия селф-фото' },
+  ava_booking_confirmed_soon: { he: 'AVA · צילום עצמי', en: 'AVA · self-photo studio', ru: 'AVA · студия селф-фото' },
 };
 
 const BUTTONS = {
   // статическая ссылка, своя на каждом языке (адрес вписывает Влад при подаче шаблона)
   ava_session_reminder: { he: 'איך מגיעים', en: 'How to get here', ru: 'Как нас найти', url: '[ссылка: Google Maps или памятка PDF своего языка]' },
+  // динамический конец — код ссылки; сервер /b/<код> в момент нажатия ведёт на страницу переноса Wix
+  ava_booking_confirmed: { he: 'בחירת מועד חדש', en: 'Choose a new time', ru: 'Выбрать новое время', url: 'https://[домен сервиса]/b/{{1}}' },
+  // та же статическая кнопка, что у напоминания
+  ava_booking_confirmed_soon: { he: 'איך מגיעים', en: 'How to get here', ru: 'Как нас найти', url: '[ссылка: Google Maps или памятка PDF своего языка]' },
   ava_gift_card: { he: 'לפתיחת השובר', en: 'Open the gift card', ru: 'Открыть сертификат', url: 'https://pay.anivea.com/gift/{{1}}' },
 };
 
@@ -36,7 +54,8 @@ const firstName = (s) => clean(String(s || '').trim().split(/\s+/)[0], 40);
 /**
  * Виды сообщений.
  *   template — имя шаблона у Meta; category — UTILITY/MARKETING (маркетинг не шлём в шаббат);
- *   api — можно ли вызвать через POST /wa/send; build(vars, lang, tz) → { params, button } или ошибка.
+ *   api — можно ли вызвать через POST /wa/send; build(vars, lang, tz) → { params, button, template? } или ошибка
+ *   (template в ответе build — если у вида два шаблона, как у confirm).
  */
 const KINDS = {
   reminder: {
@@ -48,6 +67,20 @@ const KINDS = {
       if (!name) throw new Error('нет имени');
       if (!vars.start || Number.isNaN(Date.parse(vars.start))) throw new Error('нет времени сессии');
       return { params: [name, dayDate(vars.start, lang, tz), timeHM(vars.start, tz)], button: null };
+    },
+  },
+  confirm: {
+    template: 'ava_booking_confirmed',
+    category: 'UTILITY',
+    api: false, // только через /wa/wix — сервер сам читает бронь
+    build(vars, lang, tz) {
+      const name = firstName(vars.name);
+      if (!name) throw new Error('нет имени');
+      if (!vars.start || Number.isNaN(Date.parse(vars.start))) throw new Error('нет времени сессии');
+      const params = [name, dayDate(vars.start, lang, tz), timeHM(vars.start, tz)];
+      if (vars.variant === 'soon') return { params, button: null, template: 'ava_booking_confirmed_soon' };
+      if (!/^[A-Za-z0-9_-]{16,64}$/.test(String(vars.code || ''))) throw new Error('нет кода ссылки переноса');
+      return { params, button: vars.code, template: 'ava_booking_confirmed' };
     },
   },
   gift: {
