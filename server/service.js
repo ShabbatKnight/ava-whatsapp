@@ -22,9 +22,10 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   const { q } = store;
   const iso = (t = now()) => new Date(t).toISOString();
   const allowlist = new Set(cfg.TEST_ALLOWLIST.map((p) => toE164(p)).filter(Boolean));
-  const timeOpts = (marketing = false) => ({
-    tz: cfg.TIMEZONE, quietStart: cfg.QUIET_START, quietEnd: cfg.QUIET_END, blockDates: cfg.BLOCK_DATES, marketing,
+  const timeOpts = (marketing = false, anyHour = false) => ({
+    tz: cfg.TIMEZONE, quietStart: cfg.QUIET_START, quietEnd: cfg.QUIET_END, blockDates: cfg.BLOCK_DATES, marketing, anyHour,
   });
+  const optsFor = (def) => timeOpts(def.category === 'MARKETING', !!def.instant);
 
   function log(level, msg, { kind = null, ref = null, phone = null, data = null } = {}) {
     q.event.run(iso(), level, kind, ref, phone ? mask(phone) : null, msg, data ? JSON.stringify(data) : null);
@@ -68,7 +69,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       log('warn', `пропуск: ${e.message}`, ctx); return { ok: false, status: 'error', reason: e.message };
     }
 
-    const sendAt = T.nextAllowed(new Date(job.sendAt || now()), timeOpts(def.category === 'MARKETING'));
+    const sendAt = T.nextAllowed(new Date(job.sendAt || now()), optsFor(def));
     const dry = cfg.MODE === 'dry';
     const key = `${dry ? 'dry|' : ''}${job.kind}:${job.ref}`;
     const template = built.template || def.template;
@@ -100,36 +101,39 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       if (b.startDate !== meta.startDate) return 'время брони изменилось (stale)';
       if (Date.parse(b.startDate) <= now()) return 'сессия уже началась';
       if (b.attendance === 'NOT_ATTENDED') return 'no-show';
-      if (confirmSoonCovers(b)) return 'уже ушло подтверждение без строки о переносе (в нём есть всё)';
       if (b.contactId) {
         const c = await wix.getContact(b.contactId);
         if (c && c.labels.includes(cfg.NO_SHOW_LABEL)) return 'метка no-show';
       }
       return null;
     },
-    // Подтверждение брони: перед отправкой бронь ещё жива и время то же. Если ждали долго (тихие часы,
-    // сбой Wix) и до сессии стало меньше CONFIRM_RESCHEDULE_MIN_H — шлём вариант без строки о переносе.
+    // Подтверждение брони: перед отправкой бронь CONFIRMED (оплачена/подтверждена), не прошла и время то же.
+    // Бронь ещё CREATED (онлайн-оплата идёт) — ждём до meta.waitUntil, перепроверяя каждые CONFIRM_POLL_MIN.
     async confirm(row) {
       const meta = JSON.parse(row.meta || '{}');
       const b = await wix.getBooking(meta.bookingId);
       if (!b) return 'бронь не найдена';
+      if (b.status === 'CREATED' && meta.waitUntil) {
+        if (now() < Date.parse(meta.waitUntil)) return { retryAt: now() + cfg.CONFIRM_POLL_MIN * 60e3, why: 'ждём оплату (бронь CREATED)' };
+        return `бронь так и не оплачена за ${cfg.CONFIRM_WAIT_MIN} мин (CREATED) — брошенный чекаут`;
+      }
       if (b.status !== 'CONFIRMED') return `бронь ${b.status}`;
       if (b.startDate !== meta.startDate) return 'время брони изменилось (stale) — Wix сам пришлёт письмо о переносе';
       const start = Date.parse(b.startDate);
       if (start <= now()) return 'сессия уже началась';
-      if (row.template === 'ava_booking_confirmed' && start - now() < cfg.CONFIRM_RESCHEDULE_MIN_H * 3600e3) {
-        return { template: 'ava_booking_confirmed_soon', button: null, why: `до сессии < ${cfg.CONFIRM_RESCHEDULE_MIN_H} ч — вариант без переноса` };
-      }
       return null;
     },
   };
 
-  // Ушло (или стоит в очереди) подтверждение без строки о переносе на это же время → напоминание лишнее:
-  // в подтверждении уже дата, время и адрес, и до сессии меньше суток.
-  function confirmSoonCovers(b) {
+  // Поздняя бронь: создана меньше чем за 24 ч до сессии → момент «за 24 ч» уже в прошлом, напоминание не нужно —
+  // клиент только что получил подтверждение. Дата создания — из Wix (createdDate); если её нет — по нашей записи
+  // подтверждения на это же время, поставленной позже «начало − 24 ч».
+  function bookedLate(b, start) {
+    const created = Date.parse(b.createdDate || '');
+    if (created) return start - created < 24 * 3600e3;
     const c = q.getSendByKey.get(`${cfg.MODE === 'dry' ? 'dry|' : ''}confirm:${b.id}`);
-    if (!c || !['scheduled', 'sending', 'sent', 'dry'].includes(c.status) || c.template !== 'ava_booking_confirmed_soon') return false;
-    return JSON.parse(c.meta || '{}').startDate === b.startDate;
+    if (!c || JSON.parse(c.meta || '{}').startDate !== b.startDate) return false;
+    return Date.parse(c.created_at) > start - 24 * 3600e3;
   }
 
   let busy = false;
@@ -147,7 +151,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
           if (why.startsWith('вид') || why === 'режим off') continue; // ждём включения, не отменяем
           q.setStatus.run('cancelled', why, iso(), row.id); log('info', `отменено: ${why}`, ctx); continue;
         }
-        const allowedAt = T.nextAllowed(new Date(now()), timeOpts(def.category === 'MARKETING'));
+        const allowedAt = T.nextAllowed(new Date(now()), optsFor(def));
         if (allowedAt.getTime() > now()) { q.reschedule.run(allowedAt.toISOString(), 'тихие часы', iso(), row.id); continue; }
 
         if (verifiers[row.kind]) {
@@ -157,10 +161,9 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
             else { store.db.prepare('UPDATE sends SET attempts=attempts+1, send_at=?, error=? WHERE id=?').run(iso(now() + 10 * 60e3), e.message, row.id); }
             continue;
           }
-          if (bad && typeof bad === 'object') { // смена шаблона (confirm → confirm_soon), параметры те же
-            q.switchTemplate.run(bad.template, bad.button, bad.why, iso(), row.id);
-            row.template = bad.template; row.button = bad.button;
-            log('info', `шаблон заменён на ${bad.template}: ${bad.why}`, ctx);
+          if (bad && typeof bad === 'object' && bad.retryAt) { // подтверждение: бронь ещё не оплачена — перепроверим позже
+            q.reschedule.run(iso(bad.retryAt), bad.why, iso(), row.id);
+            continue;
           } else if (bad) {
             q.setStatus.run(bad.includes('stale') ? 'stale' : 'cancelled', bad, iso(), row.id);
             log('info', `отменено перед отправкой: ${bad}`, ctx);
@@ -204,11 +207,11 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     const want = Math.max(start - 24 * 3600e3, now());
     const sendAt = T.nextAllowed(new Date(want), timeOpts(false));
     if (sendAt.getTime() > start - 30 * 60e3) { log('info', 'пропуск: слишком поздно для напоминания', ctx); return { ok: true, status: 'skipped', reason: 'too late' }; }
-    // в тексте «мחר / tomorrow / завтра»: если сообщение уйдёт в день сессии (поздняя бронь) — не шлём,
-    // такую бронь закрывает подтверждение без строки о переносе
+    // в тексте «מחר / tomorrow / завтра»: если сообщение уйдёт в день сессии — не шлём (фикс 29.11 остаётся)
     const sendDay = T.parts(sendAt, cfg.TIMEZONE).ymd;
     if (T.addDays(sendDay, 1) !== T.parts(new Date(start), cfg.TIMEZONE).ymd) { log('info', 'пропуск: сессия не завтра относительно отправки', ctx); return { ok: true, status: 'skipped', reason: 'not tomorrow' }; }
-    if (confirmSoonCovers(b)) { log('info', 'пропуск: уже есть подтверждение без строки о переносе', ctx); return { ok: true, status: 'skipped', reason: 'confirm covers' }; }
+    // бронь сделана меньше чем за 24 ч до сессии — «за 24 ч» уже прошло, клиенту хватит подтверждения (решение 30.11)
+    if (bookedLate(b, start)) { log('info', 'пропуск: бронь сделана < 24 ч до сессии — только подтверждение', ctx); return { ok: true, status: 'skipped', reason: 'booked late' }; }
 
     return enqueue({
       kind: 'reminder', ref: `${b.id}:${b.startDate}`, phone, country, lang,
@@ -232,27 +235,29 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   }
 
   // ---------- подтверждение брони (Wix «Thanks for booking!» b2a6b0b6 → /wa/wix?kind=confirm) ----------
+  // Решение Влада 30.11.2026: всегда один шаблон ava_booking_confirmed (с кнопкой переноса), сразу — без тихих часов.
+  // Уходит только по брони CONFIRMED. Если Wix позвал, пока бронь CREATED (онлайн-оплата не завершена), — ставим
+  // в очередь «ждём оплату»: перед отправкой бронь перечитывается, пока не станет CONFIRMED (или не истечёт CONFIRM_WAIT_MIN).
   async function planConfirm(b, source) {
     if (!b || !b.id) return { ok: false, status: 'error', reason: 'нет брони' };
     const ctx = { kind: 'confirm', ref: b.id };
-    if (b.status !== 'CONFIRMED') { log('info', `пропуск: бронь ${b.status} (${source})`, ctx); return { ok: true, status: 'skipped', reason: `booking ${b.status}` }; }
+    const awaitPay = b.status === 'CREATED' && cfg.MODE !== 'dry';
+    if (b.status !== 'CONFIRMED' && !awaitPay) { log('info', `пропуск: бронь ${b.status} (${source})`, ctx); return { ok: true, status: 'skipped', reason: `booking ${b.status}` }; }
     const start = Date.parse(b.startDate);
     if (!start || start <= now()) { log('info', `пропуск: сессия в прошлом (${source})`, ctx); return { ok: true, status: 'skipped', reason: 'past' }; }
+    if (start - now() < 30 * 60e3) { log('info', 'пропуск: слишком поздно для подтверждения', ctx); return { ok: true, status: 'skipped', reason: 'too late' }; }
 
     const { phone, country, name, lang } = await whoFor(b, ctx);
-    // сразу, но в разрешённые часы: ночная бронь — в 08:30
-    const sendAt = T.nextAllowed(new Date(now()), timeOpts(false));
-    if (sendAt.getTime() > start - 30 * 60e3) { log('info', 'пропуск: слишком поздно для подтверждения', ctx); return { ok: true, status: 'skipped', reason: 'too late' }; }
-    // строка о переносе и кнопка — только если клиент реально успеет перенести бесплатно (≥ 25 ч до сессии)
-    const variant = start - sendAt.getTime() >= cfg.CONFIRM_RESCHEDULE_MIN_H * 3600e3 ? 'full' : 'soon';
-    const code = variant === 'full' ? crypto.randomBytes(16).toString('base64url') : null; // 22 знака
+    const code = crypto.randomBytes(16).toString('base64url'); // 22 знака
+    const sendAt = awaitPay ? now() + cfg.CONFIRM_POLL_MIN * 60e3 : now();
+    const meta = { bookingId: b.id, startDate: b.startDate, source };
+    if (awaitPay) { meta.waitUntil = iso(now() + cfg.CONFIRM_WAIT_MIN * 60e3); log('info', `бронь CREATED — ждём оплату до ${meta.waitUntil}`, ctx); }
 
     const r = enqueue({
       kind: 'confirm', ref: b.id, phone, country, lang,
-      vars: { name, start: b.startDate, variant, code }, sendAt: sendAt.toISOString(),
-      meta: { bookingId: b.id, startDate: b.startDate, variant, source },
+      vars: { name, start: b.startDate, code }, sendAt: iso(sendAt), meta,
     });
-    if (code && (r.status === 'scheduled' || r.status === 'dry')) q.linkAdd.run(code, b.id, lang, iso());
+    if (r.status === 'scheduled' || r.status === 'dry') q.linkAdd.run(code, b.id, lang, iso());
     return r;
   }
 

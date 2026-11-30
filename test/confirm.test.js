@@ -1,4 +1,4 @@
-// Подтверждение брони (вид confirm): два варианта шаблона, тихие часы, перепроверка, кнопка переноса /b/<код>.
+// Подтверждение брони (вид confirm): один шаблон с кнопкой, сразу без тихих часов, ожидание оплаты (CREATED), перепроверка, кнопка /b/<код>.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { setup } = require('./helpers');
@@ -10,7 +10,7 @@ const SUN = '2026-12-06T10:00:00.000Z';        // вс 12:00 — до сесси
 const TZ = 'Asia/Jerusalem';
 const sendKey = (s, id = ID) => s.store.q.getSendByKey.get(`confirm:${id}`);
 
-test('confirm: ≥ 25 ч — шаблон с переносом, кнопка = код ссылки, уходит сразу; повтор — дубль', async () => {
+test('confirm: шаблон с переносом, кнопка = код ссылки, уходит сразу; повтор — дубль', async () => {
   const s = setup({ WA_KINDS: 'reminder,gift,confirm' }, NOW);
   s.W.booking({ id: ID, startDate: SUN, locale: 'he' });
   const r = await s.service.handleWixConfirm(ID);
@@ -31,68 +31,103 @@ test('confirm: ≥ 25 ч — шаблон с переносом, кнопка = 
   assert.equal(s.P.sent.length, 1);
 });
 
-test('confirm: ночная бронь (23:10) — в 08:30; до сессии всё ещё ≥ 25 ч — вариант с переносом', async () => {
-  const s = setup({ WA_KINDS: 'confirm' }, '2026-12-03T21:10:00Z'); // чт 23:10
-  s.W.booking({ id: ID, startDate: SUN });
-  const r = await s.service.handleWixConfirm(ID);
-  assert.equal(r.sendAt, '2026-12-04T06:30:00.000Z'); // пт 08:30
-  assert.equal(await s.service.processDue(), 0);
-  s.now.set('2026-12-04T06:30:00Z');
-  assert.equal(await s.service.processDue(), 1);
-  assert.equal(s.P.sent[0].name, 'ava_booking_confirmed');
+test('confirm (30.11): ночная бронь (23:10, 02:40) — уходит сразу, без тихих часов', async () => {
+  for (const at of ['2026-12-03T21:10:00Z', '2026-12-04T00:40:00Z']) {
+    const s = setup({ WA_KINDS: 'confirm' }, at);
+    s.W.booking({ id: ID, startDate: SUN });
+    const r = await s.service.handleWixConfirm(ID);
+    assert.equal(r.sendAt, new Date(at).toISOString(), at);
+    assert.equal(await s.service.processDue(), 1, at);
+    assert.equal(s.P.sent[0].name, 'ava_booking_confirmed');
+  }
 });
 
-test('confirm: < 25 ч — вариант без строки о переносе, кнопка статическая (без параметра)', async () => {
-  const s = setup({ WA_KINDS: 'confirm' }, NOW);
-  s.W.booking({ id: ID, startDate: '2026-12-04T10:30:00.000Z', locale: 'en' }); // пт 12:30, через 24,5 ч
-  const r = await s.service.handleWixConfirm(ID);
-  assert.equal(r.status, 'scheduled');
-  await s.service.processDue();
-  assert.deepEqual(s.P.sent[0], { to: '+972541112233', name: 'ava_booking_confirmed_soon', lang: 'en', params: ['Dana', 'Fri, 4 Dec', '12:30'], button: null });
-  assert.equal(JSON.parse(sendKey(s).meta).variant, 'soon');
-});
-
-test('confirm: граница 25 ч — ровно 25 ч → с переносом, 24 ч 59 мин → без', async () => {
-  const s = setup({ WA_KINDS: 'confirm' }, NOW);
-  s.W.booking({ id: ID, startDate: '2026-12-04T11:00:00.000Z' }); // +25 ч
-  const id2 = '44444444-3333-4333-8333-333333333333';
-  s.W.booking({ id: id2, startDate: '2026-12-04T10:59:00.000Z', phone: '0541112299' }); // +24:59
-  await s.service.handleWixConfirm(ID);
-  await s.service.handleWixConfirm(id2);
-  assert.equal(sendKey(s).template, 'ava_booking_confirmed');
-  assert.equal(sendKey(s, id2).template, 'ava_booking_confirmed_soon');
-});
-
-test('confirm: ночная бронь, к 08:30 до сессии < 25 ч → вариант без переноса', async () => {
-  const s = setup({ WA_KINDS: 'confirm' }, '2026-12-03T21:00:00Z'); // чт 23:00
-  s.W.booking({ id: ID, startDate: '2026-12-05T07:00:00.000Z' }); // сб 09:00 — от пт 08:30 это 24,5 ч
-  const r = await s.service.handleWixConfirm(ID);
+test('confirm (30.11): тихие часы для напоминаний остаются — напоминание на ночь переносится на 08:30', async () => {
+  const s = setup({ WA_KINDS: 'reminder,confirm' }, '2026-12-03T21:10:00Z'); // чт 23:10
+  const r = s.service.enqueue({ kind: 'reminder', ref: 'x:1', phone: '0541112233', lang: 'he', vars: { name: 'Dana', start: SUN } });
   assert.equal(r.sendAt, '2026-12-04T06:30:00.000Z');
-  assert.equal(sendKey(s).template, 'ava_booking_confirmed_soon');
 });
 
-test('confirm: ждали долго (Wix недоступен) и стало < 25 ч — при отправке шаблон меняется на вариант без переноса', async () => {
+test('confirm (30.11): всегда один шаблон с кнопкой — и за 72 ч, и за 25 ч, и за 3 ч до сессии', async () => {
+  const cases = [[ID, SUN], ['44444444-3333-4333-8333-333333333333', '2026-12-04T11:00:00.000Z'], ['45444444-3333-4333-8333-333333333333', '2026-12-03T13:00:00.000Z']];
+  const s = setup({ WA_KINDS: 'confirm' }, NOW);
+  cases.forEach(([id, start], i) => s.W.booking({ id, startDate: start, phone: `05411122${30 + i}` }));
+  for (const [id] of cases) await s.service.handleWixConfirm(id);
+  await s.service.processDue();
+  assert.equal(s.P.sent.length, 3);
+  for (const m of s.P.sent) { assert.equal(m.name, 'ava_booking_confirmed'); assert.match(m.button, /^[A-Za-z0-9_-]{22}$/); }
+  // кнопка поздней брони ведёт на страницу «онлайн-перенос недоступен»
+  const late = s.store.q.getSendByKey.get(`confirm:${cases[2][0]}`).button;
+  assert.equal((await s.service.resolveReschedule(late)).page, 'late');
+});
+
+test('confirm (30.11): ждали долго (Wix недоступен) — шаблон не меняется', async () => {
   const s = setup({ WA_KINDS: 'confirm' }, NOW);
   s.W.booking({ id: ID, startDate: '2026-12-04T12:00:00.000Z' }); // +26 ч
+  s.W.fail = true;
+  await s.service.handleWixConfirm(ID).catch(() => {});
+  s.W.fail = false;
   await s.service.handleWixConfirm(ID);
-  assert.equal(sendKey(s).template, 'ava_booking_confirmed');
-  s.now.set('2026-12-03T11:30:00Z'); // +1,5 ч → до сессии 24,5 ч
+  s.now.set('2026-12-03T11:30:00Z'); // до сессии 24,5 ч
   await s.service.processDue();
-  assert.equal(s.P.sent[0].name, 'ava_booking_confirmed_soon');
-  assert.equal(s.P.sent[0].button, null);
-  assert.equal(sendKey(s).template, 'ava_booking_confirmed_soon');
+  assert.equal(s.P.sent[0].name, 'ava_booking_confirmed');
+  assert.match(s.P.sent[0].button, /^[A-Za-z0-9_-]{22}$/);
+});
+
+test('confirm (30.11): бронь CREATED (онлайн-оплата идёт) — ждём; стала CONFIRMED — уходит в ближайшую проверку', async () => {
+  const s = setup({ WA_KINDS: 'confirm' }, NOW);
+  s.W.booking({ id: ID, startDate: SUN, status: 'CREATED' });
+  const r = await s.service.handleWixConfirm(ID);
+  assert.equal(r.status, 'scheduled');
+  assert.equal(r.sendAt, '2026-12-03T10:02:00.000Z');
+  assert.equal(await s.service.processDue(), 0);
+  s.now.set('2026-12-03T10:02:00Z');
+  assert.equal(await s.service.processDue(), 0); // всё ещё CREATED — перепроверка через 2 мин
+  assert.equal(sendKey(s).status, 'scheduled');
+  assert.equal(sendKey(s).send_at, '2026-12-03T10:04:00.000Z');
+  s.W.bookings.get(ID).status = 'CONFIRMED'; // оплата прошла
+  s.now.set('2026-12-03T10:04:00Z');
+  assert.equal(await s.service.processDue(), 1);
+  assert.equal(s.P.sent[0].name, 'ava_booking_confirmed');
+  // повторный вызов Wix уже после CONFIRMED — дубль, второй раз не уходит
+  assert.equal((await s.service.handleWixConfirm(ID)).status, 'duplicate');
+});
+
+test('confirm (30.11): бронь CREATED так и не оплачена за 60 мин — не уходит (брошенный чекаут); отменена — не уходит', async () => {
+  const s = setup({ WA_KINDS: 'confirm' }, NOW);
+  s.W.booking({ id: ID, startDate: SUN, status: 'CREATED' });
+  await s.service.handleWixConfirm(ID);
+  for (let m = 2; m <= 62; m += 2) { s.now.set(new Date(Date.parse(NOW) + m * 60e3).toISOString()); await s.service.processDue(); }
+  assert.equal(s.P.sent.length, 0);
+  assert.equal(sendKey(s).status, 'cancelled');
+  assert.match(sendKey(s).error, /не оплачена/);
+
+  const t = setup({ WA_KINDS: 'confirm' }, NOW);
+  t.W.booking({ id: ID, startDate: SUN, status: 'CREATED' });
+  await t.service.handleWixConfirm(ID);
+  t.W.bookings.get(ID).status = 'CANCELED';
+  t.now.set('2026-12-03T10:02:00Z');
+  await t.service.processDue();
+  assert.equal(t.P.sent.length, 0);
+  assert.equal(sendKey(t).status, 'cancelled');
+
+  // dry: CREATED не ставим (в dry очередь не перепроверяется) — пропуск с причиной
+  const d = setup({ WA_KINDS: 'confirm', WA_MODE: 'dry' }, NOW);
+  d.W.booking({ id: ID, startDate: SUN, status: 'CREATED' });
+  assert.equal((await d.service.handleWixConfirm(ID)).reason, 'booking CREATED');
 });
 
 test('confirm: отменена или перенесена до отправки — не уходит; не CONFIRMED / в прошлом / < 30 мин — пропуск', async () => {
-  const s = setup({ WA_KINDS: 'confirm' }, '2026-12-03T20:00:00Z'); // чт 22:00 → отправка в 08:30
+  const s = setup({ WA_KINDS: 'confirm' }, NOW);
   s.W.booking({ id: ID, startDate: SUN });
   const id2 = '55555555-3333-4333-8333-333333333333';
   s.W.booking({ id: id2, startDate: SUN, phone: '0541112298' });
-  await s.service.handleWixConfirm(ID);
-  await s.service.handleWixConfirm(id2);
+  // ставим в очередь, но отправка ещё не началась (send_at в будущем)
+  s.service.enqueue({ kind: 'confirm', ref: ID, phone: '0541112233', lang: 'he', vars: { name: 'Dana', start: SUN, code: 'AbCdEfGhIjKlMnOpQrStUv' }, sendAt: '2026-12-03T10:05:00Z', meta: { bookingId: ID, startDate: SUN } });
+  s.service.enqueue({ kind: 'confirm', ref: id2, phone: '0541112298', lang: 'he', vars: { name: 'Dana', start: SUN, code: 'AbCdEfGhIjKlMnOpQrStUw' }, sendAt: '2026-12-03T10:05:00Z', meta: { bookingId: id2, startDate: SUN } });
   s.W.bookings.get(ID).status = 'CANCELED';
   s.W.bookings.get(id2).startDate = '2026-12-07T10:00:00.000Z';
-  s.now.set('2026-12-04T06:30:00Z');
+  s.now.set('2026-12-03T10:05:00Z');
   await s.service.processDue();
   assert.equal(s.P.sent.length, 0);
   assert.equal(sendKey(s).status, 'cancelled');
@@ -129,30 +164,50 @@ test('confirm: выключатель вида, стоп-лист, режим dr
   assert.match(ev.data, /Здравствуйте, Dana! Ваша запись подтверждена/);
 });
 
-test('confirm без переноса закрывает напоминание: напоминание не ставится и снимается перед отправкой', async () => {
-  const s = setup({ WA_KINDS: 'reminder,confirm' }, NOW);
-  s.W.booking({ id: ID, startDate: '2026-12-04T10:30:00.000Z' }); // +24,5 ч → confirm soon
-  await s.service.handleWixConfirm(ID);
-  assert.equal((await s.service.handleWixReminder(ID)).reason, 'confirm covers');
-
-  // обратный порядок: напоминание уже в очереди, потом пришло подтверждение без переноса
-  const t = setup({ WA_KINDS: 'reminder,confirm' }, NOW);
-  t.W.booking({ id: ID, startDate: '2026-12-04T10:30:00.000Z' });
-  t.service.enqueue({ kind: 'reminder', ref: `${ID}:2026-12-04T10:30:00.000Z`, phone: '0541112233', lang: 'he',
-    vars: { name: 'Dana', start: '2026-12-04T10:30:00.000Z' }, sendAt: '2026-12-03T10:30:00.000Z',
-    meta: { bookingId: ID, startDate: '2026-12-04T10:30:00.000Z' } });
-  await t.service.handleWixConfirm(ID);
-  await t.service.processDue(); // уходит confirm
-  t.now.set('2026-12-03T10:31:00Z');
-  await t.service.processDue();
-  assert.deepEqual(t.P.sent.map((x) => x.name), ['ava_booking_confirmed_soon']);
-  assert.match(t.store.q.getSendByKey.get(`reminder:${ID}:2026-12-04T10:30:00.000Z`).error, /подтверждение/);
-
-  // подтверждение с переносом напоминание НЕ отменяет
+test('confirm + напоминание (30.11): подтверждение напоминание не закрывает; поздняя бронь (< 24 ч) — напоминания нет', async () => {
+  // бронь за 3 дня: подтверждение сейчас + напоминание за 24 ч
   const u = setup({ WA_KINDS: 'reminder,confirm' }, NOW);
   u.W.booking({ id: ID, startDate: SUN });
+  u.W.bookings.get(ID).createdDate = NOW;
   await u.service.handleWixConfirm(ID);
-  assert.equal((await u.service.handleWixReminder(ID)).status, 'scheduled');
+  const ur = await u.service.handleWixReminder(ID);
+  assert.equal(ur.status, 'scheduled');
+  assert.equal(ur.sendAt, '2026-12-05T10:00:00.000Z');
+
+  // бронь в 12:00 на завтра 12:30 (+24,5 ч), Wix-триггер напоминания пришёл позже — напоминание всё равно идёт (создана > 24 ч до)
+  const v = setup({ WA_KINDS: 'reminder,confirm' }, NOW);
+  v.W.booking({ id: ID, startDate: '2026-12-04T10:30:00.000Z' });
+  v.W.bookings.get(ID).createdDate = NOW;
+  await v.service.handleWixConfirm(ID);
+  v.now.set('2026-12-03T10:30:00Z');
+  assert.equal((await v.service.handleWixReminder(ID)).status, 'scheduled');
+  await v.service.processDue();
+  assert.deepEqual(v.P.sent.map((x) => x.name), ['ava_booking_confirmed', 'ava_session_reminder']);
+
+  // бронь в 15:00 на завтра 12:00 (21 ч) — подтверждение с кнопкой, напоминания нет (ни по Wix, ни по сверке)
+  const w = setup({ WA_KINDS: 'reminder,confirm' }, '2026-12-03T13:00:00Z');
+  w.W.booking({ id: ID, startDate: '2026-12-04T10:00:00.000Z' });
+  w.W.bookings.get(ID).createdDate = '2026-12-03T13:00:00.000Z';
+  await w.service.handleWixConfirm(ID);
+  assert.equal((await w.service.handleWixReminder(ID)).reason, 'booked late');
+  await w.service.processDue();
+  assert.deepEqual(w.P.sent.map((x) => x.name), ['ava_booking_confirmed']);
+  assert.match(w.P.sent[0].button, /^[A-Za-z0-9_-]{22}$/);
+
+  // нет createdDate у Wix — по нашей записи подтверждения (поставлена позже «начало − 24 ч»)
+  const x = setup({ WA_KINDS: 'reminder,confirm' }, '2026-12-03T13:00:00Z');
+  x.W.booking({ id: ID, startDate: '2026-12-04T10:00:00.000Z' });
+  await x.service.handleWixConfirm(ID);
+  assert.equal((await x.service.handleWixReminder(ID)).reason, 'booked late');
+  // ... а без подтверждения и без createdDate — прежнее правило: напоминание в тот же день (до сессии завтра)
+  const y = setup({ WA_KINDS: 'reminder' }, '2026-12-03T13:00:00Z');
+  y.W.booking({ id: ID, startDate: '2026-12-04T10:00:00.000Z' });
+  assert.equal((await y.service.handleWixReminder(ID)).status, 'scheduled');
+
+  // фикс 29.11 сохранён: бронь в 22:00 на завтра — 08:30 уже в день сессии, «завтра» неверно → не шлём
+  const z = setup({ WA_KINDS: 'reminder' }, '2026-12-03T20:00:00Z');
+  z.W.booking({ id: ID, startDate: '2026-12-04T12:00:00.000Z' });
+  assert.equal((await z.service.handleWixReminder(ID)).reason, 'not tomorrow');
 });
 
 // ---------- кнопка «выбрать новое время» ----------
@@ -215,15 +270,16 @@ test('шаблоны подтверждения: 3 языка, переменн�
       assert.ok(!/^\s*\{\{/.test(x) && !/\}\}\s*$/.test(x), `${t}/${lang}: переменная в начале или в конце`);
     }
   }
-  const full = KINDS.confirm.build({ name: 'Дана Ли', start: SUN, variant: 'full', code: 'AbCdEfGhIjKlMnOpQrStUv' }, 'ru', TZ);
+  const full = KINDS.confirm.build({ name: 'Дана Ли', start: SUN, code: 'AbCdEfGhIjKlMnOpQrStUv' }, 'ru', TZ);
   assert.equal(full.template, 'ava_booking_confirmed');
+  assert.equal(KINDS.confirm.template, 'ava_booking_confirmed');
+  assert.equal(KINDS.confirm.instant, true);
+  assert.equal(full.button, 'AbCdEfGhIjKlMnOpQrStUv');
   assert.deepEqual(full.params, ['Дана', 'вс, 6.12', '12:00']);
-  assert.match(render(full.template, 'ru', full.params), /^Здравствуйте, Дана! Ваша запись подтверждена\. Ждём вас вс, 6\.12 в 12:00 в студии/);
-  assert.match(render(full.template, 'ru', full.params), /не позднее чем за 24 часа/);
+  assert.match(render('ava_booking_confirmed', 'ru', full.params), /^Здравствуйте, Дана! Ваша запись подтверждена\. Ждём вас вс, 6\.12 в 12:00 в студии/);
+  assert.match(render('ava_booking_confirmed', 'ru', full.params), /не позднее чем за 24 часа/);
   for (const lang of ['he', 'en']) assert.doesNotMatch(render('ava_booking_confirmed', lang, full.params), /\{\{/);
-  const soon = KINDS.confirm.build({ name: 'Dana', start: SUN, variant: 'soon' }, 'en', TZ);
-  assert.equal(soon.template, 'ava_booking_confirmed_soon');
-  assert.equal(soon.button, null);
-  assert.doesNotMatch(render(soon.template, 'en', soon.params), /24 hours/);
-  assert.throws(() => KINDS.confirm.build({ name: 'Dana', start: SUN, variant: 'full' }, 'en', TZ), /кода ссылки/);
+  // шаблон «_soon» убран 30.11 — его нет среди шаблонов для подачи в Meta
+  assert.ok(!Object.keys(TEXTS).some((k) => /soon/.test(k)));
+  assert.throws(() => KINDS.confirm.build({ name: 'Dana', start: SUN }, 'en', TZ), /кода ссылки/);
 });

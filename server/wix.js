@@ -20,6 +20,7 @@ function createWix({ apiKey, siteId, base }, fetchImpl = (...a) => fetch(...a)) 
       id: b.id,
       status: b.status,                       // CONFIRMED | CANCELED | DECLINED | PENDING | CREATED | WAITING_LIST
       startDate: b.startDate || b.bookedEntity?.slot?.startDate || null,
+      createdDate: b.createdDate || null,     // когда создана бронь (поздняя бронь < 24 ч — без напоминания)
       firstName: cd.firstName || '',
       lastName: cd.lastName || '',
       phone: cd.phone || '',

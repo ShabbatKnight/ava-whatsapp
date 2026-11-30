@@ -52,7 +52,8 @@ function isShabbat(p) {
 
 /**
  * Ближайший момент ≥ t, когда можно отправить.
- * opts: { tz, quietStart '08:30', quietEnd '21:00', blockDates [], marketing false }
+ * opts: { tz, quietStart '08:30', quietEnd '21:00', blockDates [], marketing false, anyHour false }
+ * anyHour — без тихих часов (подтверждение брони); Йом Кипур и шаббат для маркетинга действуют всё равно.
  */
 function nextAllowed(t, opts) {
   const tz = opts.tz || 'Asia/Jerusalem';
@@ -65,8 +66,8 @@ function nextAllowed(t, opts) {
       cur = localToUtc(addDays(p.ymd, 1), Math.floor(start / 60), start % 60, tz);
       continue;
     }
-    if (p.min < start) { cur = localToUtc(p.ymd, Math.floor(start / 60), start % 60, tz); continue; }
-    if (p.min >= end) { cur = localToUtc(addDays(p.ymd, 1), Math.floor(start / 60), start % 60, tz); continue; }
+    if (!opts.anyHour && p.min < start) { cur = localToUtc(p.ymd, Math.floor(start / 60), start % 60, tz); continue; }
+    if (!opts.anyHour && p.min >= end) { cur = localToUtc(addDays(p.ymd, 1), Math.floor(start / 60), start % 60, tz); continue; }
     if (opts.marketing && isShabbat(p)) {
       const sat = p.dow === 5 ? addDays(p.ymd, 1) : p.ymd;
       cur = localToUtc(sat, 20, 0, tz);
