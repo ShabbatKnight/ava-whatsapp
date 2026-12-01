@@ -101,7 +101,7 @@ function createAi({ apiKey, model, kb = loadKb(), replies = loadKb(REPLIES_PATH)
         method: 'POST',
         signal: ctrl.signal,
         headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-        body: JSON.stringify({ model, max_tokens: 600, temperature: 0.2, system: system(context), messages }),
+        body: JSON.stringify({ model, max_tokens: 600, system: system(context), messages }),
       });
       if (!r.ok) return { error: `Anthropic ${r.status}: ${(await r.text()).slice(0, 200)}` };
       const j = await r.json();
