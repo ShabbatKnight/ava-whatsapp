@@ -11,6 +11,7 @@
   "scripts": {
     "start": "node server/index.js",
     "test": "node --test --test-force-exit test/*.test.js",
+    "eval": "node server/eval.js",
     "check": "node --check server/index.js && node -e \"require('./server/app')\""
   },
   "dependencies": {

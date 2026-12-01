@@ -590,7 +590,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   }
 
   return { enqueue, processDue, planReminder, handleWixReminder, planConfirm, handleWixConfirm, resolveReschedule, reconcile, reconcileDue, handleEvents, handleInbox,
-    handleAiBatch, processAiDue, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
+    ai, handleAiBatch, processAiDue, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
     sendText, windowOpen, humanActive, unstop, stats, log, isStop };
 }
 

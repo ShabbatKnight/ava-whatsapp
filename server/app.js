@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const express = require('express');
 const { KINDS } = require('./templates');
 const { renderAdmin } = require('./admin');
+const { runEval, renderEval } = require('./eval');
 
 function safeEq(a, b) {
   const A = Buffer.from(String(a || '')), B = Buffer.from(String(b || ''));
@@ -188,6 +189,15 @@ function createApp({ cfg, service, store, provider }) {
     if (!adminOk(req)) return res.status(401).end();
     service.unstop(req.body.phone);
     res.redirect(303, `/admin?k=${encodeURIComponent(req.query.k)}`);
+  });
+  // проверка ИИ на наборе переписок настоящей моделью (клиентам ничего не уходит); ~26 запросов к модели
+  let evalBusy = false;
+  app.get('/admin/eval', async (req, res) => {
+    if (!adminOk(req)) return res.status(401).end();
+    if (!service.ai || !service.ai.configured()) return res.status(400).send('ANTHROPIC_API_KEY not set');
+    if (evalBusy) return res.status(429).send('eval already running');
+    evalBusy = true;
+    try { res.set('Cache-Control', 'no-store').send(renderEval(await runEval(service.ai, { studioDigits: cfg.STUDIO_WA }))); } catch (e) { res.status(500).send(String(e.message)); } finally { evalBusy = false; }
   });
   app.post('/admin/reconcile', async (req, res) => {
     if (!adminOk(req)) return res.status(401).end();

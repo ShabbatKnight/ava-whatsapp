@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { setup } = require('./helpers');
-const { createAi, guard, toMessages, parseJson, normalize, loadKb } = require('../server/ai');
+const { createAi, guard, toMessages, parseJson, normalize, loadKb, REPLIES_PATH } = require('../server/ai');
 const { createNotifier } = require('../server/notify');
 
 const PHONE = '+972541112233';
@@ -29,6 +29,10 @@ test('база знаний на месте и содержит цены и пр
   const kb = loadKb();
   for (const k of ['250', '360', '410', '320', '400', '510', 'book-online', '/gift', '24 час', '48 час', '7 дней', 'ולד']) assert.ok(kb.includes(k), k);
   assert.ok(!/bit\b|ביט/i.test(kb.replace(/Bit, перевод/, '')), 'в базе нет реквизитов Bit');
+  const rep = loadKb(REPLIES_PATH);
+  assert.ok(rep.length > 15000, 'библиотека ответов загружена');
+  assert.ok(!rep.includes('ולאד') && !/номер Влада/.test(rep), 'нет Bit на номер Влада');
+  for (const k of ['Привет!', 'Hi!', 'היי!']) assert.ok(rep.includes(k), k);
 });
 
 test('разбор ответа модели: JSON в ```, мусор вокруг, неверное действие', () => {
@@ -67,7 +71,9 @@ test('модель: запрос в Anthropic, ключ в заголовке, �
   assert.match(seen.url, /\/v1\/messages$/);
   assert.equal(seen.o.headers['x-api-key'], 'k1');
   assert.equal(seen.body.model, 'm1');
-  assert.ok(seen.body.system.includes('KB-TEXT') && seen.body.system.includes('CTX'));
+  const sys = seen.body.system.map((b) => b.text).join('\n');
+  assert.ok(sys.includes('KB-TEXT') && sys.includes('CTX'));
+  assert.ok(seen.body.system[0].cache_control, 'постоянная часть кэшируется');
   const bad = createAi({ apiKey: 'k', model: 'm', kb: '' }, async () => ({ ok: false, status: 529, text: async () => 'overloaded' }));
   assert.match((await bad.decide({ history: [{ dir: 'in', text: 'x' }] })).error, /529/);
   assert.match((await createAi({ apiKey: '', model: 'm' }).decide({ history: [] })).error, /ANTHROPIC_API_KEY/);
@@ -183,4 +189,19 @@ test('Telegram: кнопки-ссылки, HTML экранирован, без �
   assert.equal(body.reply_markup.inline_keyboard[1][0].url, 'https://wa.me/972541112233');
   const none = createNotifier({ token: '', chatId: '1' }, async () => { throw new Error('не должен звать'); }, () => {});
   assert.equal((await none.handoff({ phone: PHONE, texts: [], reason: 'r' })).skipped, true);
+});
+
+test('eval: проверка языка, действия, обязательных слов и повторного приветствия; /admin/eval под ключом', async () => {
+  const { check, scriptLang, runEval } = require('../server/eval');
+  assert.equal(scriptLang('היי! Full Body עולה 250 ₪'), 'he');
+  assert.equal(scriptLang('Привет! Full Body — 250 ₪'), 'ru');
+  assert.equal(scriptLang('Hi! It costs ₪250'), 'en');
+  const c = { action: 'reply', lang: 'ru', mustInclude: ['360'], history: [{ dir: 'out', text: 'x' }, { dir: 'in', text: 'y' }] };
+  assert.ok(check(c, { action: 'reply', reply: 'Full Body 30 минут — 360 ₪.' }).ok);
+  const bad = check(c, { action: 'reply', reply: 'Hi! It is 250.' });
+  assert.ok(bad.issues.some((i) => i.includes('язык')) && bad.issues.some((i) => i.includes('360')) && bad.issues.some((i) => i.includes('приветствие')));
+  assert.ok(check({ action: 'reply', lang: 'ru', acceptHandoff: true, history: [] }, { action: 'handoff', reply: 'Передали администратору.', reason: 'r' }).ok);
+  const A = fakeAi([{ action: 'reply', reply: 'Привет! Цены здесь.' }]);
+  const r = await runEval(A.api, { cases: [{ id: 'x', lang: 'ru', action: 'reply', history: [{ dir: 'in', text: 'цена?' }] }] });
+  assert.equal(r.passed, 1);
 });
