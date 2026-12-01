@@ -27,10 +27,10 @@ function fakeWix() {
     async getServiceSlug(sid) { return W.slugs[sid] || null; },
   };
   W.booking = (o) => {
-    const b = { id: o.id, status: o.status || 'CONFIRMED', startDate: o.startDate, firstName: o.firstName || 'Dana', lastName: o.lastName || 'Levi',
+    const b = { id: o.id, status: o.status || 'CONFIRMED', startDate: o.startDate, endDate: o.endDate || null, firstName: o.firstName || 'Dana', lastName: o.lastName || 'Levi',
       phone: o.phone === undefined ? '054-111-2233' : o.phone, countryCode: 'IL', contactId: o.contactId || `c-${o.id}`, language: o.language || null, attendance: o.attendance || null, serviceId: o.serviceId === undefined ? 'svc-full' : o.serviceId };
     W.bookings.set(b.id, b);
-    W.contacts.set(b.contactId, { id: b.contactId, locale: o.locale || null, labels: o.labels || [], phone: '', phoneCountry: 'IL' });
+    W.contacts.set(b.contactId, { id: b.contactId, locale: o.locale || null, labels: o.labels || [], phone: o.contactPhone || '', phoneCountry: 'IL', phoneSubscription: o.phoneSub || null });
     return b;
   };
   return W;

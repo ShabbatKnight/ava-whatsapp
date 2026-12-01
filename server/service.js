@@ -71,12 +71,15 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     }
 
     const sendAt = T.nextAllowed(new Date(job.sendAt || now()), optsFor(def));
+    const untilMs = Date.parse((built.meta && built.meta.until) || '');
+    if (untilMs && untilMs <= sendAt.getTime()) { log('info', 'пропуск: срок галереи пройдёт раньше отправки', ctx); return { ok: true, status: 'skipped', reason: 'expired' }; }
     const dry = cfg.MODE === 'dry';
     const key = `${dry ? 'dry|' : ''}${job.kind}:${job.ref}`;
     const template = built.template || def.template;
+    const meta = built.meta || job.meta ? { ...(built.meta || {}), ...(job.meta || {}) } : null;
     const row = {
       key, kind: job.kind, ref: job.ref, phone, lang, template,
-      params: JSON.stringify(built.params), button: built.button, meta: job.meta ? JSON.stringify(job.meta) : null,
+      params: JSON.stringify(built.params), button: built.button, meta: meta ? JSON.stringify(meta) : null,
       status: dry ? 'dry' : 'scheduled', send_at: sendAt.toISOString(), now: iso(),
     };
     // Ключ дублей пишется ДО отправки: повтор от Wix, рестарт или двойной вызов второй раз не пошлют
@@ -92,8 +95,53 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     return { ok: true, status: row.status, key, sendAt: row.send_at };
   }
 
+  // Галерея: срок vars.until (meta.until) прошёл — сообщение уже не нужно (кнопка вела бы на закрытую галерею)
+  const galleryOpen = (row) => {
+    const until = Date.parse(JSON.parse(row.meta || '{}').until || '');
+    return until && now() >= until ? 'галерея уже закрыта (срок прошёл)' : null;
+  };
+
+  // Отзыв (MARKETING): согласие телефона, no-show, не чаще раза в REVIEW_COOLDOWN_DAYS на номер
+  function reviewBlock(b, contact, phone, selfKey = null) {
+    if (b.attendance === 'NOT_ATTENDED') return 'no-show';
+    if (contact && contact.labels.includes(cfg.NO_SHOW_LABEL)) return 'метка no-show';
+    if (cfg.REVIEW_REQUIRE_OPTIN) {
+      // согласие на маркетинг в WhatsApp — подписка телефона контакта в Wix (галочка WhatsApp на /gift и в терминале, 25.11)
+      if (!contact || contact.phoneSubscription !== 'SUBSCRIBED') return 'нет согласия на рассылку в WhatsApp (телефон контакта не SUBSCRIBED)';
+      if (contact.phone && toE164(contact.phone, contact.phoneCountry || 'IL') !== phone) return 'согласие дано на другой номер';
+    }
+    const since = iso(now() - cfg.REVIEW_COOLDOWN_DAYS * 24 * 3600e3);
+    const prev = q.recentToPhone.get('review_request', phone, since, selfKey || '');
+    if (prev) return `просьба об отзыве уже была за последние ${cfg.REVIEW_COOLDOWN_DAYS} дн.`;
+    return null;
+  }
+
+  // Вход /wa/send: телефон — из `to` или из контакта Wix (`contactId`, у галерей телефона нет, есть wix_contact_id)
+  async function enqueueApi(job) {
+    if (!job.phone && job.contactId) {
+      let c = null;
+      try { c = await wix.getContact(job.contactId); } catch (e) {
+        log('warn', `контакт Wix не прочитан: ${e.message}`, { kind: job.kind, ref: job.ref });
+        return { ok: false, status: 'error', reason: 'wix contact read failed' };
+      }
+      if (!c || !c.phone) { log('info', 'пропуск: у контакта Wix нет телефона', { kind: job.kind, ref: job.ref }); return { ok: true, status: 'skipped', reason: 'no phone' }; }
+      job = { ...job, phone: c.phone, country: c.phoneCountry || 'IL', lang: job.lang || pickLang(c.locale) || undefined };
+    }
+    return enqueue(job);
+  }
+
   // ---------- проверка «бронь всё ещё актуальна» перед отправкой ----------
   const verifiers = {
+    gallery_ready: async (row) => galleryOpen(row),
+    gallery_expiring: async (row) => galleryOpen(row),
+    async review_request(row) {
+      const meta = JSON.parse(row.meta || '{}');
+      const b = await wix.getBooking(meta.bookingId);
+      if (!b) return 'бронь не найдена';
+      if (b.status !== 'CONFIRMED') return `бронь ${b.status}`;
+      const contact = b.contactId ? await wix.getContact(b.contactId) : null;
+      return reviewBlock(b, contact, row.phone, row.key);
+    },
     async reminder(row) {
       const meta = JSON.parse(row.meta || '{}');
       const b = await wix.getBooking(meta.bookingId);
@@ -222,6 +270,32 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     });
   }
 
+  // ---------- как прошло + отзыв в Google: бронь CONFIRMED, через REVIEW_DELAY_H после конца сессии ----------
+  // Планирует ночная сверка (брони, прошедшие вчера). MARKETING: шаббат и тихие часы, только с согласием телефона.
+  async function planReview(b, source) {
+    if (!b || !b.id) return { ok: false, status: 'error', reason: 'нет брони' };
+    const ctx = { kind: 'review_request', ref: b.id };
+    if (b.status !== 'CONFIRMED') { log('info', `пропуск: бронь ${b.status} (${source})`, ctx); return { ok: true, status: 'skipped', reason: `booking ${b.status}` }; }
+    const start = Date.parse(b.startDate);
+    if (!start) return { ok: true, status: 'skipped', reason: 'no start' };
+    const end = Date.parse(b.endDate || '') || start + 3600e3;
+    if (end > now()) { log('info', 'пропуск: сессия ещё не закончилась', ctx); return { ok: true, status: 'skipped', reason: 'not finished' }; }
+    const want = end + cfg.REVIEW_DELAY_H * 3600e3;
+    // старые брони (первый запуск, сбой сверки) не догоняем: больше суток после нужного момента — не шлём
+    if (now() - want > 24 * 3600e3) { log('info', 'пропуск: прошло слишком много времени после сессии', ctx); return { ok: true, status: 'skipped', reason: 'too old' }; }
+    const who = await whoFor(b, ctx);
+    const phone = toE164(who.phone, who.country || 'IL');
+    if (phone) {
+      const why = reviewBlock(b, who.contact, phone);
+      if (why) { log('info', `пропуск: ${why}`, { ...ctx, phone }); return { ok: true, status: 'skipped', reason: why }; }
+    }
+    return enqueue({
+      kind: 'review_request', ref: b.id, phone: who.phone, country: who.country, lang: who.lang,
+      vars: { name: who.name, start: b.startDate }, sendAt: iso(Math.max(want, now())),
+      meta: { bookingId: b.id, startDate: b.startDate, source },
+    });
+  }
+
   // телефон, страна, имя, язык брони — общее для напоминания и подтверждения
   async function whoFor(b, ctx) {
     let contact = null;
@@ -314,16 +388,26 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     const tomorrow = T.addDays(today, 1);
     const from = T.localToUtc(tomorrow, 0, 0, cfg.TIMEZONE).toISOString();
     const to = T.localToUtc(T.addDays(tomorrow, 1), 0, 0, cfg.TIMEZONE).toISOString();
-    const list = await wix.bookingsBetween(from, to);
-    const res = { total: list.length, queued: 0, duplicate: 0, skipped: 0, error: 0 };
-    for (const b of list) {
-      try {
-        const r = await planReminder(b, 'reconcile');
-        if (r.status === 'scheduled' || r.status === 'dry') res.queued++;
-        else if (r.status === 'duplicate') res.duplicate++;
-        else if (r.status === 'skipped') res.skipped++;
-        else res.error++;
-      } catch (e) { res.error++; log('error', `сверка: ${e.message}`, { kind: 'reminder', ref: b.id }); }
+    const tally = async (list, plan, kind) => {
+      const res = { total: list.length, queued: 0, duplicate: 0, skipped: 0, error: 0 };
+      for (const b of list) {
+        try {
+          const r = await plan(b, 'reconcile');
+          if (r.status === 'scheduled' || r.status === 'dry') res.queued++;
+          else if (r.status === 'duplicate') res.duplicate++;
+          else if (r.status === 'skipped') res.skipped++;
+          else res.error++;
+        } catch (e) { res.error++; log('error', `сверка: ${e.message}`, { kind, ref: b.id }); }
+      }
+      return res;
+    };
+    let res = { total: 0, queued: 0, duplicate: 0, skipped: 0, error: 0 };
+    if (kindOn('reminder')) res = await tally(await wix.bookingsBetween(from, to), planReminder, 'reminder');
+    // отзыв: брони, начавшиеся вчера (по Израилю) → отправка через REVIEW_DELAY_H после конца
+    if (kindOn('review_request')) {
+      const yFrom = T.localToUtc(T.addDays(today, -1), 0, 0, cfg.TIMEZONE).toISOString();
+      const yTo = T.localToUtc(today, 0, 0, cfg.TIMEZONE).toISOString();
+      res.review = await tally(await wix.bookingsBetween(yFrom, yTo), planReview, 'review_request');
     }
     log('info', `сверка ${tomorrow}: ${JSON.stringify(res)}`);
     q.kvSet.run('last_reconcile', today);
@@ -589,7 +673,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     };
   }
 
-  return { enqueue, processDue, planReminder, handleWixReminder, planConfirm, handleWixConfirm, resolveReschedule, reconcile, reconcileDue, handleEvents, handleInbox,
+  return { enqueue, enqueueApi, planReview, processDue, planReminder, handleWixReminder, planConfirm, handleWixConfirm, resolveReschedule, reconcile, reconcileDue, handleEvents, handleInbox,
     ai, handleAiBatch, processAiDue, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
     sendText, windowOpen, humanActive, unstop, stats, log, isStop };
 }

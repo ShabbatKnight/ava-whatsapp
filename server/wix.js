@@ -20,6 +20,7 @@ function createWix({ apiKey, siteId, base }, fetchImpl = (...a) => fetch(...a)) 
       id: b.id,
       status: b.status,                       // CONFIRMED | CANCELED | DECLINED | PENDING | CREATED | WAITING_LIST
       startDate: b.startDate || b.bookedEntity?.slot?.startDate || null,
+      endDate: b.endDate || b.bookedEntity?.slot?.endDate || null,   // конец сессии (отзыв — через 24 ч после)
       createdDate: b.createdDate || null,     // когда создана бронь (поздняя бронь < 24 ч — без напоминания)
       firstName: cd.firstName || '',
       lastName: cd.lastName || '',
@@ -70,6 +71,9 @@ function createWix({ apiKey, siteId, base }, fetchImpl = (...a) => fetch(...a)) 
       labels: c.info?.labelKeys?.items || [],
       phone: ph ? (ph.e164Phone || ph.phone || '') : '',
       phoneCountry: ph?.countryCode || 'IL',
+      // согласие на рассылку на телефон (WhatsApp/SMS): SUBSCRIBED | UNSUBSCRIBED | NOT_SET | … (contacts v4 primaryPhone;
+      // имя поля по docs Wix, вживую не проверено — без него отзыв не уйдёт, а это безопасная сторона)
+      phoneSubscription: c.primaryPhone?.subscriptionStatus || ph?.subscriptionStatus || null,
     };
   }
 

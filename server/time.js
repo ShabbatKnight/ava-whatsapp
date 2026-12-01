@@ -98,9 +98,15 @@ function dayDate(iso, lang, tz) {
   return `${DOW.he[p.dow]}, ${p.d}.${p.m}`;
 }
 
+// «4.12» · «4 Dec» · «4.12» — дата без дня недели (дата съёмки)
+function shortDate(iso, lang, tz) {
+  const p = parts(new Date(iso), tz);
+  return lang === 'en' ? `${p.d} ${MON_EN[p.m - 1]}` : `${p.d}.${p.m}`;
+}
+
 function timeHM(iso, tz) {
   const p = parts(new Date(iso), tz);
   return `${String(p.hh).padStart(2, '0')}:${String(p.mm).padStart(2, '0')}`;
 }
 
-module.exports = { parts, localToUtc, addDays, nextAllowed, isAllowedNow, isBlocked, isShabbat, dayDate, timeHM, hm };
+module.exports = { parts, localToUtc, addDays, nextAllowed, isAllowedNow, isBlocked, isShabbat, dayDate, shortDate, timeHM, hm };

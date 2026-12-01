@@ -56,6 +56,11 @@ function loadConfig(env = process.env) {
     // до N минут, перепроверяя каждые CONFIRM_POLL_MIN; не оплатили — не шлём (брошенный чекаут)
     CONFIRM_WAIT_MIN: Number(env.WA_CONFIRM_WAIT_MIN || 60),
     CONFIRM_POLL_MIN: Number(env.WA_CONFIRM_POLL_MIN || 2),
+    // просьба об отзыве (review_request, MARKETING): через N ч после конца сессии, только с согласием телефона,
+    // не чаще раза в COOLDOWN дней на номер
+    REVIEW_DELAY_H: Number(env.WA_REVIEW_DELAY_H || 24),
+    REVIEW_REQUIRE_OPTIN: String(env.WA_REVIEW_REQUIRE_OPTIN || 'on') !== 'off',
+    REVIEW_COOLDOWN_DAYS: Number(env.WA_REVIEW_COOLDOWN_DAYS || 90),
     RESCHEDULE_CUTOFF_H: Number(env.WA_RESCHEDULE_CUTOFF_H || 24),   // правило студии: бесплатный перенос до 24 ч
     SITE_URL: (env.WA_SITE_URL || 'https://www.anivea.com').replace(/\/$/, ''),
     STUDIO_WA: String(env.WA_STUDIO_WA || env.TELNYX_FROM || '+972549928837').replace(/\D/g, ''), // для wa.me на служебных страницах

@@ -6,20 +6,24 @@ WhatsApp для клиентов студии AVA. Email остаётся осн
 
 **Состояние: код готов, ничего не подключено и не задеплоено.**
 
-## Что умеет (этап A + подтверждение брони)
+## Что умеет (этап A + подтверждение брони + галереи, отзыв, чек — 0.5.0)
 
 | Вид (`WA_KINDS`) | Шаблон | Откуда вызывается | Ключ дублей |
 |---|---|---|---|
 | `confirm`: подтверждение брони (повторяет письмо «Thanks for booking!») | `ava_booking_confirmed` (UTILITY, строка о переносе + кнопка `/b/{{1}}`) — **всегда**, сколько бы ни оставалось до сессии (решение 30.11). Уходит сразу, без тихих часов, только по брони CONFIRMED | шаг Wix «Send an HTTP request» в автоматизации b2a6b0b6 → `/wa/wix?kind=confirm` | `confirm:<bookingId>` |
 | `reminder`: напоминание за 24 ч | `ava_session_reminder` (UTILITY, без кнопки переноса). Тихие часы действуют. Не уходит, если бронь сделана < 24 ч до сессии | шаг Wix «Send an HTTP request» в автоматизации 9da8d9ef → `/wa/wix`, плюс ночная сверка в 04:50 | `reminder:<bookingId>:<startDate>` (после переноса уходит новое напоминание) |
 | `gift`: сертификат покупателю | `ava_gift_card` (UTILITY, кнопка `pay.anivea.com/gift/{{1}}`) | терминал после `giftEmail` в `finalizeOrder()` → `POST /wa/send` | `gift:<orderId>` |
+| `gallery_ready`: фото готовы | `ava_photos_ready` (UTILITY, кнопка `gallery.anivea.com/g/{{1}}`). Тихие часы действуют. Срок галереи прошёл до отправки — не уходит | ava-gallery после отправки письма с галереей → `POST /wa/send` | `gallery_ready:<id сессии>` |
+| `gallery_expiring`: галерея скоро закроется | `ava_photos_expiring` (UTILITY, та же кнопка). За 2 дня до `expires_at` | ava-gallery, уборка каждые 10 мин (`cleanup.sweep`) → `POST /wa/send` | `gallery_expiring:<id сессии>:<дата срока>` (после продления «+7» — новое) |
+| `review_request`: как прошло + отзыв Google | `ava_session_feedback` (**MARKETING**, статическая кнопка на отзыв Google). Через 24 ч после конца сессии, тихие часы и **шаббат**; только если телефон контакта Wix `SUBSCRIBED` (галочка WhatsApp); не no-show; не чаще раза в 90 дней на номер | сам сервис: ночная сверка 04:50 берёт вчерашние брони CONFIRMED. Через `/wa/send` нельзя | `review_request:<bookingId>` |
+| `payment_receipt`: оплата в терминале | `ava_payment_receipt` (UTILITY, кнопка `pay.anivea.com/r/{{1}}` → чек Hyp) | терминал в `finalizeOrder()` (не гифткарта, не «целиком коинами») → `POST /wa/send` | `payment_receipt:<orderId>` |
 
 Общие правила:
 - Телефон приводится к E.164: `05X…` → `+9725X…`. Иностранные номера принимаются только с `+` или `00`.
 - Ключ дублей записывается в SQLite (`/data/whatsapp.db`) **до** отправки. Поэтому повтор от Wix, рестарт или параллельный вызов второй раз не отправят. Автоповторов нет: лучше сообщение не дойдёт, чем придёт дважды, а email всё равно уходит.
 - Тихие часы: отправка только с 08:30 до 21:00 по Asia/Jerusalem. Всё, что попало на позднее время, уходит в 08:30. **Исключение — подтверждение брони (`confirm`)**: оно уходит сразу и ночью, это ответ на действие клиента (решение 30.11). Йом Кипур блокирует и его.
 - В Йом Кипур (с 16:00 накануне и до конца дня) ничего не уходит. Список дат на 2026–2030 лежит в `server/config.js`, его можно заменить через `WA_BLOCK_DATES`. **Даты нужно сверить с hebcal.com.**
-- Шаббат (пятница 16:00 — суббота 20:00) блокирует только виды с категорией MARKETING. Сейчас таких видов нет.
+- Шаббат (пятница 16:00 — суббота 20:00) блокирует только виды с категорией MARKETING. Сейчас это только `review_request`.
 - Подтверждение брони (решения Влада 30.11 12:48 и 12:50): **всегда** один шаблон `ava_booking_confirmed` со строкой «перенос бесплатно не позднее чем за 24 ч» и кнопкой `/b/<код>`, сразу в момент брони/оплаты, без тихих часов. Если бронь сделана меньше чем за 24 ч до сессии, кнопка всё равно есть: страница `/b/` после порога 24 ч показывает «онлайн-перенос уже недоступен, напишите в WhatsApp». Уходит только по брони **CONFIRMED**. Если вызов Wix пришёл, пока бронь `CREATED` (онлайн-оплата ещё идёт), сообщение встаёт в очередь «ждём оплату»: сервер перечитывает бронь каждые `WA_CONFIRM_POLL_MIN` (2) мин; стала CONFIRMED — уходит, не стала за `WA_CONFIRM_WAIT_MIN` (60) мин — отменяется (брошенный чекаут), отменена — отменяется. В режиме dry бронь CREATED пропускается. Перед отправкой сервер перечитывает бронь: не CONFIRMED, сессия началась — не шлём; время изменилось — `stale` (о переносе пишет сам Wix). Подтверждение напоминание за 24 ч **не** закрывает. Метку no-show подтверждение не проверяет: новая бронь — новый шанс.
 - Напоминание не уходит, если бронь сделана меньше чем за 24 ч до сессии (момент «за 24 ч» уже в прошлом; клиент только что получил подтверждение). Дата создания — `createdDate` брони Wix; если её нет — по записи подтверждения, поставленной позже «начало − 24 ч». И не уходит, если отправка пришлась бы на день самой сессии: в тексте «завтра».
 - Перед отправкой напоминания сервер заново читает бронь в Wix. Сообщение **не** уходит, если бронь не CONFIRMED (отменена, отклонена), если время изменилось (такая запись получает статус `stale`), если сессия уже началась, если у брони отметка Wix `NOT_ATTENDED` или у контакта есть метка no-show `custom.ava-no-show-avto-8K8eq`.
@@ -32,12 +36,40 @@ WhatsApp для клиентов студии AVA. Email остаётся осн
 | Метод и путь | Доступ | Для чего |
 |---|---|---|
 | `GET /health` | открыт | версия, режим, включённые виды; без секретов |
-| `POST /wa/send` | заголовок `x-wa-key: <WA_INTERNAL_TOKEN>` (или `Authorization: Bearer …`) | терминал, позже галереи и Spot. Тело: `{"kind":"gift","ref":"<orderId>","to":"<телефон>","lang":"he|en|ru","vars":{"name":"…","what":"₪360 / 45 דקות","cardPath":"<cardId> или order/<viewToken>"}}` |
+| `POST /wa/send` | заголовок `x-wa-key: <WA_INTERNAL_TOKEN>` (или `Authorization: Bearer …`) | терминал, галереи, позже Spot. Виды: `gift`, `gallery_ready`, `gallery_expiring`, `payment_receipt`. Тело: `{"kind":"gift","ref":"<orderId>","to":"<телефон>","lang":"he|en|ru","vars":{…}}`. Вместо `to` можно `contactId` (id контакта Wix) — сервер сам возьмёт основной телефон и язык контакта. Нет обязательной переменной — 400 с причиной; вид выключен в `WA_KINDS` — 200 `skipped`; повтор того же `kind`+`ref` — 200 `duplicate` (поэтому повторять вызов при сетевой ошибке безопасно). Переменные по видам — ниже, «Кто что вызывает» |
 | `GET /b/<код>` | открыт (код 128 бит) | кнопка «выбрать новое время» из подтверждения. В момент нажатия сервер перечитывает бронь и отправляет клиента на страницу переноса Wix (см. ниже). До сессии < 24 ч — страница «онлайн-перенос уже недоступен, напишите в WhatsApp»; бронь отменена или прошла — «запись неактивна» + ссылка на /book-online; Wix недоступен — «напишите в WhatsApp». Нажатия считаются в таблице `links` |
 | `GET` или `POST /wa/wix?k=<WA_WIX_SECRET>&kind=reminder\|confirm&bookingId=<id>` | секрет в URL | шаг автоматизации Wix. `bookingId` берётся из query или из любого места тела (`bookingId`, `booking.id`). Сервер **сам** перечитывает бронь и контакт через Wix API, поэтому подделанное тело ничего не даёт. Всегда отвечает 200, чтобы Wix не повторял запрос (кроме ответа 403 на неверный секрет) |
 | `POST /wa/webhook` | подпись Telnyx (Ed25519) | входящие (`message.received`), статусы (`message.sent`, `message.read`, `message.finalized`), ответы Влада из приложения (`message.echo`), `whatsapp.account.update` |
 | `GET /admin?k=<WA_ADMIN_KEY>` | ключ | режим, счётчики за 7 дней, последние 200 отправок и событий, стоп-лист, входящие, снятие стопа |
 | `POST /admin/reconcile?k=…` | ключ | запустить сверку вручную |
+
+### Кто что вызывает (виды 0.5.0)
+
+Общее для вызывающих: `POST <WA_URL>/wa/send`, заголовок `x-wa-key: <WA_INTERNAL_TOKEN>`, `Content-Type: application/json`, таймаут 5 с, без ожидания результата (как `paymentConfirmed` в терминале). Ошибка сети — можно повторить: дубль отсечёт `ref`. В вызывающем сервисе — переменные `WA_URL` (`https://ava-whatsapp-production.up.railway.app`), `WA_INTERNAL_TOKEN` (та же строка, что здесь) и выключатель `WA_NOTIFY=off|on` (по умолчанию off).
+
+**1. Галереи → `gallery_ready`** (ava-gallery, `main` b87fb4d). Где: `server/sendMail.js`, функция `afterSent(sessionId, { sentTo })` — её зовут и кнопка «Send» в админке (`sendSession`), и обнаружение отправки из Gmail (`cleanup.checkDrafts`). После `wixContact.syncSession(...)` (он уточняет `wix_contact_id`) перечитать сессию и вызвать новый `server/whatsapp.js → notifyReady(s)`:
+```json
+{"kind":"gallery_ready","ref":"<s.id>","contactId":"<s.wix_contact_id>","lang":"<s.client_lang>",
+ "vars":{"name":"<s.client_name>","shootDate":"<s.session_date>","until":"<s.expires_at>","token":"<s.token>"}}
+```
+Нет `wix_contact_id` (уличный клиент, бронь не найдена) — не звать. Отписка от email (`unsub_at`) WhatsApp не касается: сообщение служебное.
+
+**2. Галереи → `gallery_expiring`.** Где: `server/cleanup.js`, функция `sweep()` (каждые `SWEEP_MINUTES`), новый шаг перед удалением по сроку. Новая колонка `addColumn('sessions', 'wa_expiring_for', 'TEXT')` в `server/db.js`. Выборка:
+```sql
+SELECT * FROM sessions WHERE status = 'ready' AND sent_at IS NOT NULL AND wix_contact_id IS NOT NULL
+  AND expires_at > :now_plus_6h AND expires_at <= :now_plus_48h
+  AND sent_at <= :now_minus_24h AND COALESCE(wa_expiring_for, '') <> expires_at
+```
+Тело: `{"kind":"gallery_expiring","ref":"<s.id>:<s.expires_at[0..10]>","contactId":"<s.wix_contact_id>","lang":"<s.client_lang>","vars":{"name":"<s.client_name>","until":"<s.expires_at>","token":"<s.token>"}}`; при ответе 200 — `UPDATE sessions SET wa_expiring_for = expires_at`. После продления «+7»/«+30» `expires_at` меняется — напоминание придёт снова, за 2 дня до нового срока. Тихие часы держит ava-whatsapp; если срок наступит раньше ближайших 08:30, сообщение не уйдёт вовсе.
+
+**3. Отзыв → `review_request`.** Никто не вызывает: ava-whatsapp сам в ночной сверке (04:50) читает брони, начавшиеся вчера, и ставит отправку на «конец сессии + `WA_REVIEW_DELAY_H` (24 ч)». Перед отправкой перечитывает бронь и контакт: бронь CONFIRMED, нет `NOT_ATTENDED` и метки no-show, телефон контакта `SUBSCRIBED` и совпадает с номером брони, за 90 дней этому номеру отзыв не отправлялся. Нужен `WIX_API_KEY` с чтением Bookings и Contacts (уже нужен для напоминаний).
+
+**4. Терминал → `payment_receipt`** (ava-payment-system, `main` fe86796). Где: `server.js`, функция `finalizeOrder(rec, order, { firstName, email, phone, labelNames, txId })`, в блоке `if (rec) { … }` после `markResult(rec, await logSale(rec))`. Условия: `!rec.gift` (покупатель гифткарты получает `gift`), `rec.phone`, `txId && txId !== "coins"` (без Hyp нет чека). Перед вызовом — `rec.receiptToken = rec.receiptToken || crypto.randomBytes(16).toString("base64url")` и `persistStore()`. Тело:
+```json
+{"kind":"payment_receipt","ref":"<order>","to":"<rec.phone>","lang":"<rec.lang === 'ENG' ? 'en' : 'he'>",
+ "vars":{"name":"<firstName>","amount":"<rec.amount - (rec.coinsToSpend || 0)>","what":"<rec.info>","receiptPath":"<rec.receiptToken>"}}
+```
+`amount` — сколько списано картой (коины вычтены), как в чеке Hyp. Новый маршрут терминала `GET /r/:token`: найти заказ по `receiptToken`, `status === "paid"` и `transactionId`; подписать ссылку Hyp (docs: developers.hyp.co.il/pay/invoicing/basic-invoicing) — `action=APISign&What=SIGN&ACTION=PrintHesh&TransId=<transactionId>&type=EZCOUNT&Masof&KEY&PassP` с сервера; ответ дописать к `HYP.base` (`https://pay.hyp.co.il/p/?…`) и сделать 302. Ссылка подписывается в момент нажатия, ключи наружу не уходят. Нет заказа/транзакции или Hyp ответил ошибкой — страница «чек отправлен на email». **Проверить в test:** подходит ли `type=EZCOUNT` для документов этого терминала (зависит от модуля счетов Hyp). Пока маршрута `/r/` нет, вид `payment_receipt` в `WA_KINDS` не включать.
 
 ## Переменные окружения (Railway → Variables)
 
@@ -73,10 +105,13 @@ WhatsApp для клиентов студии AVA. Email остаётся осн
 | `WA_CONFIRM_WAIT_MIN` | нет | сколько минут ждать оплату брони `CREATED` перед подтверждением, по умолчанию 60 |
 | `WA_CONFIRM_POLL_MIN` | нет | как часто перепроверять такую бронь, по умолчанию 2 (мин) |
 | `WA_RESCHEDULE_CUTOFF_H` | нет | правило студии «бесплатный перенос до N ч», по умолчанию 24; после него `/b/` показывает страницу «напишите нам» |
+| `WA_REVIEW_DELAY_H` | нет | через сколько часов после конца сессии просить отзыв, по умолчанию 24 |
+| `WA_REVIEW_REQUIRE_OPTIN` | нет | `off` — слать отзыв и без подписки телефона в Wix (не рекомендуется: шаблон MARKETING), по умолчанию `on` |
+| `WA_REVIEW_COOLDOWN_DAYS` | нет | не чаще раза в N дней на номер, по умолчанию 90 |
 | `WA_SITE_URL` | нет | по умолчанию `https://www.anivea.com` |
 | `WA_STUDIO_WA` | нет | номер для wa.me на служебных страницах, по умолчанию `TELNYX_FROM` |
 
-## Шаблоны: подача в Telnyx (категория UTILITY)
+## Шаблоны: подача в Telnyx (категория UTILITY, кроме `ava_session_feedback` — MARKETING)
 
 Подаются в Telnyx Portal или через `POST https://api.telnyx.com/v2/whatsapp/message_templates` (`name`, `category`, `language`, `waba_id`, `components`). Каждый язык проходит проверку отдельно, обычно за 24–48 часов. Переменные не ставить в начало и в конец текста, для каждой переменной дать пример.
 
@@ -120,6 +155,34 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 
 В шаблоны UTILITY нельзя добавлять промокоды, Instagram или просьбу об отзыве: Meta переклассифицирует такой шаблон в MARKETING. Тексты в `server/templates.js` должны совпадать с поданными.
 
+### Шаблоны 0.5.0 (черновики 1.12.2026, нужно «да» Влада на тексты)
+
+Все — HE/EN/RU (`he`, `en`, `ru`), подвал как у остальных, кроме отзыва. Примеры значений — для формы Meta.
+
+#### `ava_photos_ready` · UTILITY · {{1}} имя · {{2}} дата съёмки · {{3}} до какого дня галерея. Кнопка URL `https://gallery.anivea.com/g/{{1}}` (пример: `Ab3dEfGh1jKlMn0pQrStUv`)
+- **he**: `היי {{1}}, התמונות מהצילום שלכם ב-{{2}} בסטודיו AVA מוכנות 📸` / `בגלריה האישית אפשר לסמן ♡ את האהובות ולהוריד אותן באיכות מלאה.` / `הגלריה זמינה עד {{3}}, כדאי להוריד את התמונות עד אז.` Подвал: `AVA · צילום עצמי`. Кнопка: `לגלריה`. Пример: `דנה`, `3.12`, `יום ה׳, 10.12`
+- **en**: `Hi {{1}}, your photos from your AVA session on {{2}} are ready 📸` / `In your personal gallery you can tap ♡ on your favourites and download them in full quality.` / `The gallery is available until {{3}}, so please download your photos by then.` Подвал: `AVA · self-photo studio`. Кнопка: `Open my gallery`. Пример: `Dana`, `3 Dec`, `Thu, 10 Dec`
+- **ru**: `Здравствуйте, {{1}}! Фото с вашей съёмки в AVA {{2}} готовы 📸` / `В личной галерее можно отметить ♡ любимые кадры и скачать их в полном качестве.` / `Галерея доступна до {{3}}, успейте скачать фото.` Подвал: `AVA · студия селф-фото`. Кнопка: `Открыть галерею`. Пример: `Дана`, `3.12`, `чт, 10.12`
+
+#### `ava_photos_expiring` · UTILITY · {{1}} имя · {{2}} до какого дня. Кнопка URL `https://gallery.anivea.com/g/{{1}}`
+- **he**: `היי {{1}}, תזכורת קטנה: הגלריה שלכם מסטודיו AVA זמינה עד {{2}}.` / `אחרי זה היא תיסגר, אז כדאי להוריד עכשיו את התמונות שאהבתם.` Кнопка: `לגלריה`. Пример: `דנה`, `יום ה׳, 10.12`
+- **en**: `Hi {{1}}, a quick reminder: your AVA gallery is available until {{2}}.` / `After that it closes, so please download the photos you love now.` Кнопка: `Open my gallery`. Пример: `Dana`, `Thu, 10 Dec`
+- **ru**: `Здравствуйте, {{1}}! Напоминаем: ваша галерея AVA доступна до {{2}}.` / `После этого она закроется, поэтому скачайте понравившиеся фото сейчас.` Кнопка: `Открыть галерею`. Пример: `Дана`, `чт, 10.12`
+
+#### `ava_session_feedback` · **MARKETING** · {{1}} имя · {{2}} дата съёмки. Кнопка URL статическая: `https://search.google.com/local/writereview?placeid=ChIJ0bNBmcNNHRURtk2g-jjsp3o` (та же ссылка «оставить отзыв», что в карточках галереи)
+- **he**: `היי {{1}}, תודה שבאתם להצטלם ב-{{2}} בסטודיו AVA 🤍` / `נשמח לשמוע איך היה, אפשר פשוט לענות להודעה הזו.` / `ואם נהניתם, ביקורת קצרה בגוגל תעזור לאחרים למצוא אותנו.` Подвал: `AVA · להסרה השיבו הסר`. Кнопка: `לכתיבת ביקורת`. Пример: `דנה`, `2.12`
+- **en**: `Hi {{1}}, thank you for coming to AVA on {{2}} 🤍` / `We'd love to hear how it went, just reply to this message.` / `And if you enjoyed it, a short Google review helps others find us.` Подвал: `AVA · Reply STOP to opt out`. Кнопка: `Leave a review`. Пример: `Dana`, `2 Dec`
+- **ru**: `Здравствуйте, {{1}}! Спасибо, что пришли на съёмку в AVA {{2}} 🤍` / `Нам важно, как всё прошло, просто ответьте на это сообщение.` / `А если понравилось, короткий отзыв в Google поможет другим нас найти.` Подвал: `AVA · Отписаться: ответьте стоп`. Кнопка: `Оставить отзыв`. Пример: `Дана`, `2.12`
+
+Почему MARKETING. Правила Meta (developers.facebook.com → Template categorization) пускают в UTILITY обратную связь по конкретному заказу или визиту («how was your experience?»), а «общий запрос отзыва» и смешанный текст — нет. Просьба о **публичном** отзыве в Google работает на репутацию, и за отзыв AVA начисляет коины (20), поэтому Meta с высокой вероятностью отнесёт шаблон к marketing. Подаём сразу как MARKETING: шаббат и согласие соблюдаются, а переклассификации не будет. Если нужен UTILITY — вариант без Google: «как прошла съёмка {{2}}? ответьте здесь» с кнопкой на `/feedback-form` (после отправки форма сама ведёт на отзыв в Google). Слово «פרסומת» в начале не ставим: вопрос в списке для юриста (база 08).
+
+#### `ava_payment_receipt` · UTILITY · {{1}} имя · {{2}} сумма · {{3}} что оплачено. Кнопка URL `https://pay.anivea.com/r/{{1}}` (пример: `r_0123456789abcdefABCD`)
+- **he**: `היי {{1}}, התשלום בסך {{2}} התקבל, תודה!` / `עבור: {{3}}.` / `הקבלה נשלחה גם למייל, ואפשר לפתוח אותה בכפתור למטה.` Подвал: `AVA · צילום עצמי`. Кнопка: `לצפייה בקבלה`. Пример: `דנה`, `₪360`, `Full Body 30 min`
+- **en**: `Hi {{1}}, we've received your payment of {{2}}, thank you!` / `For: {{3}}.` / `Your receipt has also been emailed to you, and you can open it with the button below.` Подвал: `AVA · self-photo studio`. Кнопка: `View receipt`. Пример: `Dana`, `₪360`, `Full Body 30 min`
+- **ru**: `Здравствуйте, {{1}}! Оплата {{2}} получена, спасибо!` / `За: {{3}}.` / `Чек также отправлен на email, открыть его можно кнопкой ниже.` Подвал: `AVA · студия селф-фото`. Кнопка: `Открыть чек`. Пример: `Дана`, `₪360`, `Full Body 30 min`
+
+Названия услуг в {{3}} терминал сейчас передаёт по-английски (`rec.info`), как в чеке Hyp.
+
 ## Вебхук Telnyx
 
 1. Номер студии назначить на **messaging profile** (Portal → Messaging → Messaging Profiles). Без этого `message.echo` не приходит (документация Telnyx, раздел coexistence).
@@ -154,6 +217,8 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 2. **test**: `WA_MODE=test`, `WA_TEST_ALLOWLIST=<номер Влада>`. Тестовая бронь на контакт Влада, проверить HE, EN и RU, повтор (должен быть дубль), напоминание, поставленное на 22:00 (уходит в 08:30), `STOP` и `הסר` (стоп-лист), чужой номер (в журнале «blocked by test mode»), сертификат из /admin/gifts на номер Влада. Проверить, что сообщение из API видно в приложении на телефоне и что ответ Влада приходит как echo.
    Для подтверждения: тестовая бронь на контакт Влада за 3+ дня → `ava_booking_confirmed`, нажать кнопку → страница переноса Wix этой брони, перенести (проверить, что пускает без входа); бронь меньше чем за 24 ч → тот же `ava_booking_confirmed`, кнопка → «онлайн-перенос недоступен», напоминания **нет**; бронь в 22:00 → подтверждение сразу; бронь с онлайн-оплатой → подтверждение только после оплаты (в журнале «ждём оплату», затем «отправлено»); брошенный чекаут → через 60 мин «не оплачена», ничего не ушло; кнопка после отмены брони → «запись неактивна».
 3. **live** по одному виду: сначала `WA_KINDS=reminder`, 3 дня наблюдения, отчёт цифрами (отправлено / доставлено / прочитано / ошибки / отписки). Потом `reminder,confirm`, потом `reminder,confirm,gift`.
+
+Новые виды 0.5.0 включаются так же по одному, после подачи их шаблонов: `gallery_ready,gallery_expiring` — после PR в ava-gallery; `payment_receipt` — после маршрута `/r/` в терминале; `review_request` — после «да» Влада на MARKETING-шаблон (и ответа юриста про «פרסומת»). В dry видно, кому ушло бы (для отзыва — и кого пропустили без согласия).
 
 Экстренная остановка: `WA_MODE=off` или пустой `WA_KINDS`. Запланированные сообщения при этом ждут, а не отменяются.
 
