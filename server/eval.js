@@ -41,7 +41,8 @@ function check(c, d, studioDigits) {
 async function runEval(ai, { studioDigits = '', cases = JSON.parse(fs.readFileSync(CASES_PATH, 'utf8')), now = new Date() } = {}) {
   const results = [];
   for (const c of cases) {
-    const context = `Сейчас: ${now.toISOString().slice(0, 16)} UTC (Израиль +2).\n${c.context || 'Записей этого номера на ближайшие 4 месяца в системе не найдено (клиент мог записаться с другим номером).'}`;
+    const soon = new Date(now.getTime() + 2 * 3600e3 + 10 * 60e3).toISOString().slice(11, 16); // +10 мин по Израилю
+    const context = `Сейчас: ${now.toISOString().slice(0, 16)} UTC (Израиль +2).\n${(c.context || '').replace('{SOON}', soon) || 'Записей этого номера на ближайшие 4 месяца в системе не найдено (клиент мог записаться с другим номером).'}`;
     const d = await ai.decide({ history: c.history, context });
     results.push({ id: c.id, expect: `${c.action}/${c.lang}`, got: d, ...check(c, d, studioDigits) });
   }
