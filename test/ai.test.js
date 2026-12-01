@@ -64,13 +64,15 @@ test('модель: запрос в Anthropic, ключ в заголовке, �
   let seen;
   const ok = createAi({ apiKey: 'k1', model: 'm1', kb: 'KB-TEXT' }, async (url, o) => {
     seen = { url, o, body: JSON.parse(o.body) };
-    return { ok: true, json: async () => ({ content: [{ type: 'text', text: '{"action":"reply","reply":"Привет","lang":"ru"}' }] }) };
+    return { ok: true, json: async () => ({ content: [{ type: 'tool_use', name: 'decide', input: { action: 'reply', reply: 'Привет\nкак дела', lang: 'ru', urgency: 'normal', reason: '' } }] }) };
   });
   const r = await ok.decide({ history: [{ dir: 'in', text: 'сколько стоит' }], context: 'CTX' });
   assert.equal(r.action, 'reply'); assert.equal(r.lang, 'ru');
   assert.match(seen.url, /\/v1\/messages$/);
   assert.equal(seen.o.headers['x-api-key'], 'k1');
   assert.equal(seen.body.model, 'm1');
+  assert.equal(seen.body.tool_choice.name, 'decide');
+  assert.equal(seen.body.temperature, undefined, 'модель не принимает temperature');
   const sys = seen.body.system.map((b) => b.text).join('\n');
   assert.ok(sys.includes('KB-TEXT') && sys.includes('CTX'));
   assert.ok(seen.body.system[0].cache_control, 'постоянная часть кэшируется');
