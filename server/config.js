@@ -44,7 +44,13 @@ function loadConfig(env = process.env) {
     INTERNAL_TOKEN: env.WA_INTERNAL_TOKEN || '',       // POST /wa/send
     WIX_SECRET: env.WA_WIX_SECRET || '',               // /wa/wix?k=
     ADMIN_KEY: env.WA_ADMIN_KEY || '',                 // /admin?k=
-    OWNER_EMAIL: env.WA_OWNER_EMAIL || '',             // черновики ИИ (WA_AI=draft) — пока заглушка
+    // ИИ-ответы: модель Claude, черновики и передачи — Владу в Telegram (бот задач)
+    AI_KEY: env.ANTHROPIC_API_KEY || '',
+    AI_MODEL: env.WA_AI_MODEL || 'claude-sonnet-5-5',
+    AI_DEBOUNCE_SEC: Number(env.WA_AI_DEBOUNCE_SEC || 40),   // ждать тишины после последнего сообщения клиента
+    TG_TOKEN: env.TG_BOT_TOKEN || '',
+    TG_CHAT_ID: env.TG_CHAT_ID || '129923607',             // личка Влада
+    PUBLIC_URL: (env.WA_PUBLIC_URL || 'https://ava-whatsapp-production.up.railway.app').replace(/\/$/, ''),
 
     // подтверждение брони: Wix прислал вызов, а бронь ещё CREATED (онлайн-оплата не завершена) — ждём CONFIRMED
     // до N минут, перепроверяя каждые CONFIRM_POLL_MIN; не оплатили — не шлём (брошенный чекаут)

@@ -207,22 +207,27 @@ test('ночная сверка: брони на завтра без напом�
   assert.equal((await s.service.handleWixReminder(B1)).status, 'duplicate'); // Wix позже — дубль
 });
 
-test('ИИ-задел: echo за 12 ч — бот молчит; WA_AI=off — входящее просто в inbox', async () => {
+test('ИИ: echo за 12 ч — бот молчит; без ключа модели — ai_off; WA_AI=off — входящее сразу human', async () => {
   const s = setup({ WA_AI: 'draft' }, '2026-12-03T12:40:00Z');
   const at = new Date(s.now()).toISOString();
   await s.service.handleEvents([{ id: 'e1', type: 'echo', phone: '+972541112233', text: 'Привет!', at }]);
   assert.ok(s.service.humanActive('+972541112233'));
   await s.service.handleEvents([{ id: 'i1', type: 'inbound', phone: '+972541112233', text: 'Сколько стоит 30 минут?', at }]);
+  assert.equal(s.store.q.inboxRecent.all(1)[0].status, 'new'); // ждёт тишины (debounce)
+  s.now.add(60e3);
+  await s.service.processAiDue();
   assert.equal(s.store.q.inboxRecent.all(1)[0].status, 'human');
   s.now.add(13 * 3600e3);
   assert.ok(!s.service.humanActive('+972541112233'));
   await s.service.handleEvents([{ id: 'i2', type: 'inbound', phone: '+972541112233', text: 'Алло?', at: new Date(s.now()).toISOString() }]);
-  assert.equal(s.store.q.inboxRecent.all(1)[0].status, 'ai_stub'); // ИИ — заглушка
+  s.now.add(60e3);
+  await s.service.processAiDue();
+  assert.equal(s.store.q.inboxRecent.all(1)[0].status, 'ai_off'); // ключа модели нет
   assert.equal(s.P.texts.length, 0);
 
   const off = setup({}, '2026-12-03T12:40:00Z');
   await off.service.handleEvents([{ id: 'i3', type: 'inbound', phone: '+972541112233', text: 'Hi', at: '2026-12-03T12:40:00Z' }]);
-  assert.equal(off.store.q.inboxRecent.all(1)[0].status, 'new');
+  assert.equal(off.store.q.inboxRecent.all(1)[0].status, 'human');
 });
 
 test('повтор события вебхука (тот же id) обрабатывается один раз', async () => {

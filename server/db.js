@@ -42,6 +42,17 @@ CREATE TABLE IF NOT EXISTS inbox (
   status TEXT NOT NULL,              -- new | human | drafted | ai_stub | answered | skipped
   draft TEXT, note TEXT
 );
+-- переписка для ИИ: in — клиент; out — студия (app — Влад из приложения, ai — бот, tpl — шаблон, owner — Влад через бота)
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT NOT NULL, at TEXT NOT NULL, dir TEXT NOT NULL, source TEXT, text TEXT
+);
+CREATE INDEX IF NOT EXISTS messages_phone ON messages(phone, at);
+-- черновики ИИ и передачи: Влад открывает /ai/d/<id>, правит и отправляет
+CREATE TABLE IF NOT EXISTS drafts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT NOT NULL, created_at TEXT NOT NULL, kind TEXT NOT NULL, -- draft | handoff
+  inbox_ids TEXT, client_texts TEXT, reply TEXT, decision TEXT, status TEXT NOT NULL, -- pending | sent | skipped
+  sent_text TEXT, done_at TEXT
+);
 CREATE TABLE IF NOT EXISTS webhook_seen (id TEXT PRIMARY KEY, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 -- коды кнопки «выбрать новое время» (confirm): /b/<code> → бронь; сама ссылка Wix строится в момент нажатия
@@ -89,6 +100,17 @@ CREATE TABLE IF NOT EXISTS links (
     inboxSet: db.prepare('UPDATE inbox SET status=?, draft=COALESCE(?,draft), note=? WHERE id=?'),
     inboxGet: db.prepare('SELECT * FROM inbox WHERE id=?'),
     inboxRecent: db.prepare('SELECT * FROM inbox ORDER BY id DESC LIMIT ?'),
+
+    inboxNewByPhone: db.prepare("SELECT * FROM inbox WHERE phone=? AND status='new' ORDER BY id"),
+    inboxPendingPhones: db.prepare("SELECT phone, MAX(at) last FROM inbox WHERE status='new' GROUP BY phone HAVING MAX(at)<=?"),
+
+    msgAdd: db.prepare('INSERT INTO messages (phone,at,dir,source,text) VALUES (?,?,?,?,?)'),
+    msgHistory: db.prepare('SELECT * FROM messages WHERE phone=? AND at>=? ORDER BY id DESC LIMIT ?'),
+
+    draftAdd: db.prepare('INSERT INTO drafts (phone,created_at,kind,inbox_ids,client_texts,reply,decision,status) VALUES (?,?,?,?,?,?,?,?)'),
+    draftGet: db.prepare('SELECT * FROM drafts WHERE id=?'),
+    draftDone: db.prepare("UPDATE drafts SET status=?, sent_text=?, done_at=? WHERE id=? AND status='pending'"),
+    draftsRecent: db.prepare('SELECT * FROM drafts ORDER BY id DESC LIMIT ?'),
 
     seen: db.prepare('INSERT OR IGNORE INTO webhook_seen (id,at) VALUES (?,?)'),
     kvGet: db.prepare('SELECT v FROM kv WHERE k=?'),

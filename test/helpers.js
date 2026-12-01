@@ -52,14 +52,14 @@ function fakeProvider() {
   return P;
 }
 
-function setup(env = {}, startIso = '2026-12-03T10:00:00Z') {
+function setup(env = {}, startIso = '2026-12-03T10:00:00Z', extra = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ava-wa-'));
   const cfg = loadConfig({ DATA_DIR: dir, WA_MODE: 'live', WA_KINDS: 'reminder,gift', ...env });
   const store = openDb(dir);
   const now = clock(startIso);
   const W = fakeWix();
   const P = fakeProvider();
-  const service = createService({ cfg, store, provider: P.api, wix: W.api, now });
+  const service = createService({ cfg, store, provider: P.api, wix: W.api, now, ...extra });
   return { cfg, store, now, W, P, service, dir };
 }
 

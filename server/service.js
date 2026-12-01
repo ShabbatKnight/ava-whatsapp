@@ -4,7 +4,8 @@ const { toE164, mask } = require('./phone');
 const { KINDS, render, pickLang, langFromName } = require('./templates');
 const T = require('./time');
 const { isNotOnWhatsApp } = require('./providers');
-const ai = require('./ai');
+const crypto2 = require('crypto');
+const { guard } = require('./ai');
 
 const STOP_WORDS = new Set(['stop', 'unsubscribe', 'הסר', 'הסרה', 'להסיר', 'стоп', 'отписаться', 'отписка', 'отписать']);
 const STOP_REPLY = {
@@ -18,7 +19,7 @@ function isStop(text) {
   return STOP_WORDS.has(t);
 }
 
-function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null }) {
+function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null, ai = null }) {
   const { q } = store;
   const iso = (t = now()) => new Date(t).toISOString();
   const allowlist = new Set(cfg.TEST_ALLOWLIST.map((p) => toE164(p)).filter(Boolean));
@@ -177,6 +178,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
           const r = await provider.sendTemplate(row.phone, row.template, code, JSON.parse(row.params), row.button);
           q.markSent.run(r.id, iso(), row.id);
           q.chatUpsert.run({ phone: row.phone, inb: null, echo: null, out: iso() });
+          q.msgAdd.run(row.phone, iso(), 'out', 'tpl', tplText(row));
           log('info', `отправлено (${provider.name} id ${r.id})`, ctx);
           sent++;
         } catch (e) {
@@ -342,12 +344,13 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     return Boolean(c && c.last_inbound_at && now() - Date.parse(c.last_inbound_at) < 24 * 3600e3);
   }
 
-  async function sendText(phone, text, why) {
+  async function sendText(phone, text, why, source = 'sys') {
     if (!windowOpen(phone)) throw new Error('24-часовое окно закрыто: свободный текст нельзя, только шаблон');
     if (cfg.MODE === 'dry' || cfg.MODE === 'off') { log('info', `DRY текст (${why}): ${text.slice(0, 80)}`, { phone }); return null; }
     if (cfg.MODE === 'test' && !allowlist.has(phone)) { log('info', `текст не отправлен: blocked by test mode (${why})`, { phone }); return null; }
     const r = await provider.sendText(phone, text);
     q.chatUpsert.run({ phone, inb: null, echo: null, out: iso() });
+    q.msgAdd.run(phone, iso(), 'out', source, text);
     log('info', `текст отправлен (${why})`, { phone });
     return r;
   }
@@ -375,7 +378,10 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
         }
         out.push('status');
       } else if (ev.type === 'echo') {
-        if (phone) q.chatUpsert.run({ phone, inb: null, echo: ev.at || iso(), out: null });
+        if (phone) {
+          q.chatUpsert.run({ phone, inb: null, echo: ev.at || iso(), out: null });
+          q.msgAdd.run(phone, ev.at || iso(), 'out', 'app', String(ev.text || '').slice(0, 2000));
+        }
         log('info', 'ответ из приложения (echo) — бот молчит в этом чате', { phone });
         out.push('echo');
       } else if (ev.type === 'inbound') {
@@ -392,8 +398,9 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
           out.push('stop');
           continue;
         }
-        const id = q.inboxAdd.run(iso(), phone, String(ev.text || '').slice(0, 2000), ev.messageId || null, 'new').lastInsertRowid;
-        await handleInbox(id).catch((e) => log('error', `inbox: ${e.message}`, { phone }));
+        q.msgAdd.run(phone, ev.at || iso(), 'in', null, String(ev.text || '').slice(0, 2000));
+        const status = cfg.AI === 'off' ? 'human' : 'new'; // new — ИИ ответит через AI_DEBOUNCE_SEC после последнего сообщения
+        q.inboxAdd.run(iso(), phone, String(ev.text || '').slice(0, 2000), ev.messageId || null, status);
         out.push('inbound');
       } else if (ev.type === 'account') {
         log('warn', `состояние аккаунта WhatsApp: ${ev.text}`);
@@ -403,23 +410,168 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     return out;
   }
 
-  // ---------- задел под ИИ-ответы (WA_AI=off по умолчанию) ----------
+  // ---------- ИИ-ответы ----------
+  // Клиент часто пишет несколькими сообщениями подряд: ждём AI_DEBOUNCE_SEC тишины и отвечаем на всё разом.
+  function tplText(row) {
+    try { return `[шаблон ${row.template}] ${render(row.template, row.lang, JSON.parse(row.params)).slice(0, 400)}`; } catch { return `[шаблон ${row.template}]`; }
+  }
+
+  const ctxCache = { at: 0, list: null };
+  async function upcomingFor(phone) {
+    if (!ctxCache.list || now() - ctxCache.at > 10 * 60e3) {
+      ctxCache.list = await wix.bookingsBetween(iso(now() - 12 * 3600e3), iso(now() + 120 * 24 * 3600e3));
+      ctxCache.at = now();
+    }
+    return ctxCache.list.filter((b) => toE164(b.phone, b.countryCode || 'IL') === phone)
+      .sort((a, b) => Date.parse(a.startDate) - Date.parse(b.startDate)).slice(0, 3);
+  }
+
+  // «Данные из системы» для модели: время сейчас, запись клиента и ссылка переноса (если перенос онлайн ещё возможен)
+  async function buildContext(phone) {
+    const tz = cfg.TIMEZONE;
+    const lines = [`Сейчас: ${T.dayDate(iso(), 'ru', tz)} ${T.timeHM(iso(), tz)} (Израиль).`];
+    let name = '';
+    try {
+      const list = await upcomingFor(phone);
+      if (!list.length) lines.push('Записей этого номера на ближайшие 4 месяца в системе не найдено (клиент мог записаться с другим номером).');
+      for (const b of list) {
+        name = name || b.firstName || '';
+        const when = `${T.dayDate(b.startDate, 'ru', tz)} ${T.timeHM(b.startDate, tz)}`;
+        let line = `Запись: ${b.service || 'съёмка'}, ${when}, статус ${b.status}${b.firstName ? `, имя ${b.firstName}` : ''}.`;
+        const start = Date.parse(b.startDate);
+        if (b.status === 'CONFIRMED' && start > now()) {
+          if (start - now() >= cfg.RESCHEDULE_CUTOFF_H * 3600e3) {
+            const code = crypto2.randomBytes(16).toString('base64url');
+            q.linkAdd.run(code, b.id, cfg.DEFAULT_LANG, iso());
+            line += ` Ссылка для бесплатного переноса: ${cfg.PUBLIC_URL}/b/${code}`;
+          } else line += ' До съёмки меньше 24 ч — онлайн-перенос недоступен.';
+        }
+        lines.push(line);
+      }
+    } catch (e) { lines.push('Записи сейчас недоступны (ошибка чтения системы) — про запись клиента ничего не утверждай.'); log('warn', `ИИ: записи не прочитаны: ${e.message}`, { phone }); }
+    return { text: lines.join('\n'), name };
+  }
+
+  function draftLink(id) {
+    const e = Math.floor(now() / 1000) + 24 * 3600;
+    const s = crypto2.createHmac('sha256', cfg.ADMIN_KEY || 'no-key').update(`${id}.${e}`).digest('base64url').slice(0, 32);
+    return `${cfg.PUBLIC_URL}/ai/d/${id}?e=${e}&s=${s}`;
+  }
+  function checkDraftLink(id, e, s) {
+    if (!cfg.ADMIN_KEY || !e || !s || Number(e) * 1000 < now()) return false;
+    const want = crypto2.createHmac('sha256', cfg.ADMIN_KEY).update(`${id}.${e}`).digest('base64url').slice(0, 32);
+    return want.length === String(s).length && crypto2.timingSafeEqual(Buffer.from(want), Buffer.from(String(s)));
+  }
+
+  async function notify(fn, payload) {
+    if (!notifier || !notifier[fn]) return;
+    try { await notifier[fn](payload); } catch (e) { log('warn', `Telegram: ${e.message}`); }
+  }
+
+  async function handleAiBatch(phone) {
+    const rows = q.inboxNewByPhone.all(phone);
+    if (!rows.length) return null;
+    const ids = rows.map((r) => r.id);
+    const mark = (status, draft, note) => { for (const id of ids) q.inboxSet.run(status, draft, note, id); };
+    const texts = rows.map((r) => r.text || '[вложение без текста]');
+    if (cfg.AI === 'off') { mark('human', null, 'ИИ выключен'); return 'off'; }
+    if (humanActive(phone)) { mark('human', null, `Влад отвечал из приложения за последние ${cfg.HUMAN_SILENCE_HOURS} ч`); return 'human'; }
+
+    const { text: context, name } = await buildContext(phone);
+    const base = { phone, name, texts };
+
+    // только вложения (голосовое, фото, файл) — модель их не видит
+    if (rows.every((r) => !String(r.text || '').trim())) {
+      const id = q.draftAdd.run(phone, iso(), 'handoff', JSON.stringify(ids), JSON.stringify(texts), '', JSON.stringify({ reason: 'вложение без текста' }), 'pending').lastInsertRowid;
+      await notify('handoff', { ...base, reason: 'client sent a voice note / photo / file without text', urgency: 'normal', link: draftLink(id) });
+      mark('handoff', null, 'вложение без текста');
+      return 'handoff';
+    }
+    if (!ai || !ai.configured()) { mark('ai_off', null, 'ключ модели не задан'); return 'ai_off'; }
+
+    const since = iso(now() - 7 * 24 * 3600e3);
+    const history = q.msgHistory.all(phone, since, 30).reverse().map((m) => ({ dir: m.dir, text: m.text, at: m.at }));
+    const d = await ai.decide({ history, context });
+    if (d.error) {
+      log('error', `ИИ: ${d.error}`, { phone });
+      const id = q.draftAdd.run(phone, iso(), 'handoff', JSON.stringify(ids), JSON.stringify(texts), '', JSON.stringify(d), 'pending').lastInsertRowid;
+      await notify('handoff', { ...base, reason: `AI failed (${d.error.slice(0, 80)})`, urgency: 'normal', link: draftLink(id) });
+      mark('ai_error', null, d.error.slice(0, 200));
+      return 'error';
+    }
+    if (d.action === 'none') { mark('no_reply', null, 'ответ не нужен'); return 'none'; }
+
+    if (humanActive(phone)) { mark('human', d.reply, 'Влад ответил, пока думал ИИ'); return 'human'; }
+    const problem = guard(d.reply, { studioDigits: cfg.STUDIO_WA });
+
+    if (d.action === 'handoff') {
+      let ack = null;
+      if (cfg.AI === 'on' && d.reply && !problem) {
+        try { await sendText(phone, d.reply, 'ИИ: передача Владу', 'ai'); ack = d.reply; } catch (e) { log('warn', `ИИ: сообщение о передаче не ушло: ${e.message}`, { phone }); }
+      }
+      const id = q.draftAdd.run(phone, iso(), 'handoff', JSON.stringify(ids), JSON.stringify(texts), ack ? '' : d.reply, JSON.stringify(d), 'pending').lastInsertRowid;
+      await notify('handoff', { ...base, reason: d.reason, urgency: d.urgency, ack, link: draftLink(id) });
+      mark('handoff', d.reply, `${d.urgency === 'urgent' ? 'URGENT: ' : ''}${d.reason}`.slice(0, 200));
+      return 'handoff';
+    }
+
+    // reply
+    if (cfg.AI === 'draft' || problem) {
+      const id = q.draftAdd.run(phone, iso(), 'draft', JSON.stringify(ids), JSON.stringify(texts), d.reply, JSON.stringify(d), 'pending').lastInsertRowid;
+      await notify('draft', { ...base, reply: d.reply, link: draftLink(id), note: problem ? `held back: ${problem}` : null });
+      mark('drafted', d.reply, problem ? `проверка: ${problem}` : 'черновик Владу');
+      return 'drafted';
+    }
+    await sendText(phone, d.reply, 'ИИ-ответ', 'ai');
+    mark('answered', d.reply, null);
+    return 'answered';
+  }
+
+  // планировщик: чаты, где клиент замолчал на AI_DEBOUNCE_SEC
+  let aiBusy = false;
+  async function processAiDue() {
+    if (cfg.AI === 'off' || aiBusy) return 0;
+    aiBusy = true;
+    let n = 0;
+    try {
+      for (const r of q.inboxPendingPhones.all(iso(now() - cfg.AI_DEBOUNCE_SEC * 1000))) {
+        try { await handleAiBatch(r.phone); n++; } catch (e) {
+          log('error', `ИИ: ${e.message}`, { phone: r.phone });
+          for (const row of q.inboxNewByPhone.all(r.phone)) q.inboxSet.run('ai_error', null, String(e.message).slice(0, 200), row.id);
+        }
+      }
+    } finally { aiBusy = false; }
+    return n;
+  }
+
+  // совместимость: обработать чат этого входящего сразу, без ожидания
   async function handleInbox(id) {
     const m = q.inboxGet.get(id);
-    if (!m) return;
-    if (cfg.AI === 'off') return; // Влад отвечает с телефона
-    if (humanActive(m.phone)) { q.inboxSet.run('human', null, `echo за последние ${cfg.HUMAN_SILENCE_HOURS} ч`, id); return; }
-    const draft = await ai.draftReply({ phone: m.phone, text: m.text });
-    if (!draft) { q.inboxSet.run('ai_stub', null, 'ИИ не подключён (заглушка)', id); return; }
-    if (cfg.AI === 'draft') {
-      if (notifier) await notifier.draftToOwner({ to: cfg.OWNER_EMAIL, phone: mask(m.phone), text: m.text, draft });
-      q.inboxSet.run('drafted', draft, 'черновик Владу на email', id);
-      return;
-    }
-    // on: перед отправкой ещё раз — не ответил ли Влад, пока думал ИИ
-    if (humanActive(m.phone)) { q.inboxSet.run('human', draft, 'Влад ответил, пока готовился черновик', id); return; }
-    await sendText(m.phone, draft, 'ИИ-ответ');
-    q.inboxSet.run('answered', draft, null, id);
+    return m ? handleAiBatch(m.phone) : null;
+  }
+
+  // Влад отправляет черновик (как есть или исправленный) со страницы /ai/d/<id>
+  async function approveDraft(id, text) {
+    const d = q.draftGet.get(id);
+    if (!d) return { ok: false, error: 'черновик не найден' };
+    if (d.status !== 'pending') return { ok: false, error: `уже ${d.status === 'sent' ? 'отправлен' : 'закрыт'}` };
+    const body = String(text || '').trim();
+    if (!body) return { ok: false, error: 'пустой текст' };
+    if (!windowOpen(d.phone)) return { ok: false, error: 'прошло 24 ч с последнего сообщения клиента — ответить можно только из приложения' };
+    await sendText(d.phone, body.slice(0, 4000), 'ответ Влада через бота', 'owner');
+    q.draftDone.run('sent', body, iso(), id);
+    q.chatUpsert.run({ phone: d.phone, inb: null, echo: iso(), out: null }); // Влад в разговоре — бот молчит HUMAN_SILENCE_HOURS
+    return { ok: true };
+  }
+  function skipDraft(id) {
+    const r = q.draftDone.run('skipped', null, iso(), id);
+    return { ok: r.changes > 0 };
+  }
+  function draftView(id) {
+    const d = q.draftGet.get(id);
+    if (!d) return null;
+    const history = q.msgHistory.all(d.phone, iso(now() - 7 * 24 * 3600e3), 12).reverse();
+    return { ...d, history, windowOpen: windowOpen(d.phone), phoneMasked: mask(d.phone) };
   }
 
   // ---------- админка ----------
@@ -438,6 +590,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   }
 
   return { enqueue, processDue, planReminder, handleWixReminder, planConfirm, handleWixConfirm, resolveReschedule, reconcile, reconcileDue, handleEvents, handleInbox,
+    handleAiBatch, processAiDue, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
     sendText, windowOpen, humanActive, unstop, stats, log, isStop };
 }
 

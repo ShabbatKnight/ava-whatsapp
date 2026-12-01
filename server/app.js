@@ -57,6 +57,27 @@ function infoPage(kind, lang, cfg) {
 <a class="p" href="https://wa.me/${escHtml(cfg.STUDIO_WA)}">${escHtml(BTN[l][0])}</a>${kind === 'inactive' ? `<a class="s" href="${escHtml(book)}">${escHtml(BTN[l][1])}</a>` : ''}</body></html>`;
 }
 
+
+// Страница черновика ИИ для Влада (по подписанной ссылке из Telegram, 24 ч). Админский интерфейс — на английском.
+function draftPage(v, q, msg) {
+  const rtl = (t) => (/[֐-׿]/.test(t || '') ? ' dir="rtl"' : '');
+  const who = { in: 'Client', app: 'You (app)', ai: 'Bot', tpl: 'Template', owner: 'You (bot page)', sys: 'System' };
+  const hist = v.history.map((m) => `<div class="m ${m.dir}"><small>${escHtml(m.dir === 'in' ? who.in : (who[m.source] || 'Studio'))} · ${escHtml(String(m.at).slice(5, 16).replace('T', ' '))}</small><div${rtl(m.text)}>${escHtml(m.text || '[attachment]')}</div></div>`).join('');
+  let dec = {}; try { dec = JSON.parse(v.decision || '{}'); } catch { /* */ }
+  const closed = v.status !== 'pending';
+  const qs = `e=${encodeURIComponent(q.e)}&s=${encodeURIComponent(q.s)}`;
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>AVA · draft</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:560px;margin:16px auto;padding:0 14px;color:#111}h1{font-size:18px}.m{padding:8px 10px;border-radius:10px;margin:6px 0;background:#f2f2f2}.m.out{background:#e6f4ea;margin-left:40px}.m.in{margin-right:40px}small{color:#666}textarea{width:100%;box-sizing:border-box;min-height:140px;font:16px system-ui;padding:10px;border-radius:10px;border:1px solid #999}button{width:100%;padding:14px;margin:8px 0;border-radius:10px;border:0;font-size:16px}.send{background:#111;color:#fff}.skip{background:#eee}.note{background:#fff7d6;padding:8px 10px;border-radius:8px}.ok{background:#e6f4ea;padding:8px 10px;border-radius:8px}</style></head>
+<body><p><b>self / AVA / photography</b> · WhatsApp</p><h1>${v.kind === 'handoff' ? 'Handoff' : 'Draft reply'} · ${escHtml(v.phoneMasked)}</h1>
+${msg ? `<p class="${msg.ok ? 'ok' : 'note'}">${escHtml(msg.text)}</p>` : ''}
+${dec.reason ? `<p class="note">Reason: ${escHtml(dec.reason)}</p>` : ''}
+<h3>Conversation (last 7 days)</h3>${hist || '<p>—</p>'}
+${closed ? `<p class="ok">Status: ${escHtml(v.status)}${v.sent_text ? ` — sent: «${escHtml(v.sent_text)}»` : ''}</p>` : !v.windowOpen ? '<p class="note">More than 24 h since the client\'s last message — reply from the WhatsApp Business app.</p>' : `
+<form method="post" action="/ai/d/${v.id}?${qs}"><h3>Reply to send</h3><textarea name="text"${rtl(v.reply)}>${escHtml(v.reply || '')}</textarea>
+<button class="send" name="action" value="send">Send to client</button><button class="skip" name="action" value="skip">Don't send (I'll reply in the app)</button></form>`}
+</body></html>`;
+}
+
 function createApp({ cfg, service, store, provider }) {
   const app = express();
   app.disable('x-powered-by');
@@ -128,6 +149,29 @@ function createApp({ cfg, service, store, provider }) {
     }
     if (r.url) return res.redirect(302, r.url);
     res.status(r.page === 'notfound' ? 404 : 200).send(infoPage(r.page, r.lang, cfg));
+  });
+
+
+  // ---------- черновики ИИ: Влад проверяет и отправляет ----------
+  app.get('/ai/d/:id', (req, res) => {
+    res.set('Cache-Control', 'no-store').set('Referrer-Policy', 'no-referrer');
+    const id = Number(req.params.id);
+    if (!service.checkDraftLink(id, req.query.e, req.query.s)) return res.status(403).send('Link expired or invalid. Open the chat in the WhatsApp Business app.');
+    const v = service.draftView(id);
+    if (!v) return res.status(404).send('Draft not found');
+    res.send(draftPage(v, req.query));
+  });
+  app.post('/ai/d/:id', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const id = Number(req.params.id);
+    if (!service.checkDraftLink(id, req.query.e, req.query.s)) return res.status(403).send('Link expired or invalid.');
+    let r;
+    try {
+      r = req.body.action === 'skip' ? service.skipDraft(id) : await service.approveDraft(id, req.body.text);
+    } catch (e) { service.log('error', `черновик ${id}: ${e.message}`); r = { ok: false, error: e.message }; }
+    const v = service.draftView(id);
+    const text = r.ok ? (req.body.action === 'skip' ? 'Closed without sending.' : 'Sent to the client ✅') : `Not sent: ${r.error}`;
+    res.send(draftPage(v, req.query, { ok: r.ok, text }));
   });
 
   // ---------- админка ----------
