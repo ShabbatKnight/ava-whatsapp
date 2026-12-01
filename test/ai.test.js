@@ -38,6 +38,7 @@ test('база знаний на месте и содержит цены и пр
 test('разбор ответа модели: JSON в ```, мусор вокруг, неверное действие', () => {
   assert.deepEqual(parseJson('```json\n{"action":"reply","reply":"Hi"}\n```'), { action: 'reply', reply: 'Hi' });
   assert.equal(parseJson('нет json'), null);
+  assert.equal(parseJson('{"action":"reply","reply":"строка 1\nстрока 2"}'.replace('\\n', '\n')).reply, 'строка 1\nстрока 2');
   assert.equal(normalize({ action: 'sell', reply: 'x' }), null);
   assert.equal(normalize({ action: 'reply', reply: '' }), null);
   assert.equal(normalize({ action: 'handoff', reply: 'ok', urgency: 'URGENT!!' }).urgency, 'normal');
@@ -71,7 +72,8 @@ test('модель: запрос в Anthropic, ключ в заголовке, �
   assert.match(seen.url, /\/v1\/messages$/);
   assert.equal(seen.o.headers['x-api-key'], 'k1');
   assert.equal(seen.body.model, 'm1');
-  assert.equal(seen.body.tool_choice.name, 'decide');
+  assert.equal(seen.body.tools[0].name, 'decide');
+  assert.equal(seen.body.tool_choice, undefined, 'forced tool_choice модель не поддерживает');
   assert.equal(seen.body.temperature, undefined, 'модель не принимает temperature');
   const sys = seen.body.system.map((b) => b.text).join('\n');
   assert.ok(sys.includes('KB-TEXT') && sys.includes('CTX'));
