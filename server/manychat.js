@@ -1,0 +1,107 @@
+// ManyChat: второй канал ИИ-ответов — Instagram Direct и Facebook Messenger.
+// Вход: правило Default Reply в ManyChat → действие External Request POST /mc/inbound (заголовок X-AVA-Key = MC_SECRET).
+// Выход: ManyChat API POST /fb/sending/sendContent (Bearer MC_API_TOKEN), формат Dynamic Block v2.
+// Контакт хранится под ключом mc:<subscriber_id> — с телефонами WhatsApp не смешивается.
+// Эха ответов человека ManyChat наружу не отдаёт (ни из Live Chat, ни из приложения Instagram) — см. README «ManyChat».
+
+const KEY_PREFIX = 'mc:';
+const isMcKey = (k) => String(k || '').startsWith(KEY_PREFIX);
+const mcKey = (id) => `${KEY_PREFIX}${id}`;
+const mcId = (k) => String(k || '').slice(KEY_PREFIX.length);
+
+// ManyChat подставляет пустую строку или саму переменную ({{ig_username}}), если поля нет — чистим
+function clean(v, max = 200) {
+  const s = v == null ? '' : String(v).trim();
+  if (!s || /^\{\{.*\}\}$/.test(s) || s === 'null' || s === 'undefined') return '';
+  return s.slice(0, max);
+}
+
+/**
+ * Тело External Request → входящее сообщение. null — если тело не годится.
+ * Ждём: {subscriber_id, channel: instagram|facebook, text, first_name, last_name, ig_username, language, last_input_text,
+ *        live_chat_url?, bot_off?}
+ */
+function parseInbound(body) {
+  if (!body || typeof body !== 'object') return null;
+  const id = clean(body.subscriber_id ?? body.contact_id ?? body.user_id ?? body.id, 30);
+  if (!/^\d{1,25}$/.test(id)) return null;
+  const ch = clean(body.channel, 20).toLowerCase();
+  const channel = ch.startsWith('fb') || ch.startsWith('facebook') || ch === 'messenger' ? 'facebook' : 'instagram';
+  const text = clean(body.text, 2000) || clean(body.last_input_text, 2000);
+  const off = clean(body.bot_off, 10).toLowerCase();
+  const chat = clean(body.live_chat_url, 300);
+  return {
+    id,
+    key: mcKey(id),
+    channel,
+    text,
+    firstName: clean(body.first_name, 60),
+    lastName: clean(body.last_name, 60),
+    igUsername: clean(body.ig_username, 60).replace(/^@/, ''),
+    language: clean(body.language, 20),
+    liveChatUrl: /^https:\/\/[\w.-]*manychat\.com\//.test(chat) ? chat : '',
+    botOff: ['1', 'true', 'yes', 'on', 'да'].includes(off),
+  };
+}
+
+const CHANNEL_LABEL = { instagram: 'Instagram', facebook: 'Messenger' };
+
+// Правила канала для модели — идут в «Данные из системы» (некэшируемая часть промпта). Общие для сервиса и /admin/eval.
+function mcRules(label, who) {
+  return [
+    `Канал: ${label} (НЕ WhatsApp). Клиент: ${who || 'данных профиля нет'}.`,
+    'Правила канала: это личные сообщения в соцсети. Ссылки на запись, оплату и подарочную карту из базы знаний давать можно и нужно.',
+    'Не ссылайся на сообщения или шаблоны WhatsApp в этом чате («мы прислали вам в WhatsApp», «ответьте на шаблон») — клиент их здесь не видит; что подтверждение записи придёт на почту и в WhatsApp — можно сказать как факт.',
+    'Записи клиента по этому каналу не видны (нет телефона): про его запись, время, оплату, перенос ничего не утверждай. Вопрос о своей записи, переносе, оплате, возврате — handoff.',
+    'Сотрудничество, реклама, блогеры, коллаборации, B2B — handoff.',
+  ].join('\n');
+}
+
+function createManychat({ apiToken, base = 'https://api.manychat.com', timeoutMs = 15000 }, fetchImpl = (...a) => fetch(...a)) {
+  const configured = () => Boolean(apiToken);
+
+  async function call(path, body) {
+    if (!apiToken) throw new Error('MC_API_TOKEN не задан');
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const r = await fetchImpl(`${base}${path}`, {
+        method: 'POST',
+        signal: ctrl.signal,
+        headers: { Authorization: `Bearer ${apiToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(body),
+      });
+      let j = null;
+      try { j = await r.json(); } catch { /* не JSON */ }
+      if (!r.ok || !j || j.status !== 'success') {
+        const e = new Error(`ManyChat ${r.status}${j && j.code ? ` code ${j.code}` : ''}: ${String((j && (j.message || JSON.stringify(j.details || ''))) || '').slice(0, 200)}`);
+        e.code = j && j.code;
+        // 3011 — прошло больше 24 ч с последнего сообщения клиента (без message tag нельзя); 304x — канал не принимает такой контент
+        e.windowClosed = e.code === 3011 || e.code === 3031;
+        throw e;
+      }
+      return j;
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error('ManyChat: таймаут');
+      throw e;
+    } finally { clearTimeout(timer); }
+  }
+
+  const subId = (id) => (Number.isSafeInteger(Number(id)) ? Number(id) : String(id));
+
+  // Текст в Instagram Direct / Messenger. message_tag не ставим: бот отвечает только внутри 24-часового окна
+  // (тег HUMAN_AGENT по правилам Meta — только для ответов живого человека).
+  async function sendText(id, channel, text) {
+    const content = { messages: [{ type: 'text', text: String(text).slice(0, 1000) }], actions: [], quick_replies: [] };
+    if (channel === 'instagram') content.type = 'instagram'; // для Messenger тип не указывается (формат Facebook по умолчанию)
+    return call('/fb/sending/sendContent', { subscriber_id: subId(id), data: { version: 'v2', content } });
+  }
+
+  async function addTag(id, tagName) {
+    return call('/fb/subscriber/addTagByName', { subscriber_id: subId(id), tag_name: tagName });
+  }
+
+  return { configured, sendText, addTag };
+}
+
+module.exports = { createManychat, parseInbound, isMcKey, mcKey, mcId, mcRules, CHANNEL_LABEL, clean };

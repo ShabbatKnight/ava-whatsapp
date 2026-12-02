@@ -14,11 +14,13 @@ const { createAi } = require('./ai');
 const { createNotifier } = require('./notify');
 const notifier = createNotifier({ token: cfg.TG_TOKEN, chatId: cfg.TG_CHAT_ID });
 const ai = createAi({ apiKey: cfg.AI_KEY, model: cfg.AI_MODEL });
-const service = createService({ cfg, store, provider, wix, notifier, ai });
+const { createManychat } = require('./manychat');
+const manychat = createManychat({ apiToken: cfg.MC.apiToken, base: cfg.MC.base });
+const service = createService({ cfg, store, provider, wix, notifier, ai, manychat });
 const app = createApp({ cfg, service, store, provider });
 
 app.listen(cfg.PORT, () => {
-  console.log(`[wa] ava-whatsapp ${cfg.VERSION} :${cfg.PORT} режим=${cfg.MODE} виды=${cfg.KINDS.join(',') || '—'} провайдер=${provider.name} ИИ=${cfg.AI}${ai.configured() ? '' : '(без ключа)'} telegram=${notifier.configured() ? 'да' : 'нет'}${provider.configured() ? '' : ' (ключи не заданы)'}`);
+  console.log(`[wa] ava-whatsapp ${cfg.VERSION} :${cfg.PORT} режим=${cfg.MODE} виды=${cfg.KINDS.join(',') || '—'} провайдер=${provider.name} ИИ=${cfg.AI}${ai.configured() ? '' : '(без ключа)'} ManyChat=${cfg.MC.AI}${manychat.configured() ? '' : '(без токена)'} telegram=${notifier.configured() ? 'да' : 'нет'}${provider.configured() ? '' : ' (ключи не заданы)'}`);
 });
 
 // Планировщик: очередь — каждые 30 с; ночная сверка — раз в день после WA_RECONCILE_AT (04:50 по Израилю)

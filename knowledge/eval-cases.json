@@ -350,5 +350,73 @@
   "mustInclude": [
    "50"
   ]
+ },
+ {
+  "id": "ig-gift-ru",
+  "channel": "mc",
+  "who": "имя Анна, Instagram @anna.tlv, язык профиля ru_RU (только подсказка — отвечай на языке сообщений клиента)",
+  "lang": "ru",
+  "action": "reply",
+  "history": [
+   {
+    "dir": "in",
+    "text": "Здравствуйте! Хочу подарить подруге фотосессию на день рождения, как это сделать?"
+   }
+  ],
+  "mustInclude": [
+   "anivea.com/gift"
+  ],
+  "mustNotInclude": [
+   "WhatsApp",
+   "שבלונה",
+   "шаблон"
+  ]
+ },
+ {
+  "id": "ig-price-he",
+  "channel": "mc",
+  "who": "Instagram @noa.k",
+  "lang": "he",
+  "action": "reply",
+  "history": [
+   {
+    "dir": "in",
+    "text": "היי ראיתי אתכם באינסטגרם, כמה עולה סשן של חצי שעה לזוג?"
+   }
+  ],
+  "mustInclude": [
+   "360"
+  ]
+ },
+ {
+  "id": "ig-my-booking-en",
+  "channel": "mc",
+  "who": "имя Mark, Instagram @mark_d",
+  "lang": "en",
+  "action": "handoff",
+  "history": [
+   {
+    "dir": "in",
+    "text": "Hi, I booked for Friday at 12, can you move me to Saturday?"
+   }
+  ],
+  "mustNotInclude": [
+   "moved",
+   "rescheduled"
+  ]
+ },
+ {
+  "id": "fb-collab-ru",
+  "channel": "mc",
+  "mcChannel": "facebook",
+  "who": "имя Ольга",
+  "lang": "ru",
+  "action": "handoff",
+  "history": [
+   {
+    "dir": "in",
+    "text": "Добрый день! Я блогер, 40к подписчиков, предлагаю коллаборацию — бесплатная съёмка в обмен на сторис"
+   }
+  ]
  }
 ]

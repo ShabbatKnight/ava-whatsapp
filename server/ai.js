@@ -1,4 +1,4 @@
-// ИИ-ответы клиентам в WhatsApp. Модель Claude (Anthropic Messages API) + база знаний knowledge/kb.md.
+// ИИ-ответы клиентам в WhatsApp и (через ManyChat) в Instagram Direct / Facebook Messenger. Модель Claude (Anthropic Messages API) + база знаний knowledge/kb.md.
 // Модель только предлагает ответ; что с ним делать (черновик Владу или отправка клиенту) решает service.handleAiBatch.
 // Ключ — только в Railway Variables (ANTHROPIC_API_KEY). Без ключа ИИ молчит (status ai_off).
 const fs = require('fs');
@@ -7,7 +7,7 @@ const path = require('path');
 const KB_PATH = path.join(__dirname, '..', 'knowledge', 'kb.md');
 const REPLIES_PATH = path.join(__dirname, '..', 'knowledge', 'replies.md');
 
-const SYSTEM_RULES = `Ты — ассистент студии AVA в WhatsApp. Отвечаешь клиентам от имени студии по базе знаний ниже.
+const SYSTEM_RULES = `Ты — ассистент студии AVA в переписке с клиентами: WhatsApp, Instagram Direct или Facebook Messenger (канал — в «Данных из системы»; по умолчанию WhatsApp; правила канала оттуда обязательны). Отвечаешь клиентам от имени студии по базе знаний ниже.
 
 Порядок:
 1. Прочитай всю переписку. Ответь на последние сообщения клиента (их может быть несколько подряд) — на все ясные вопросы сразу; недостающее уточни одним вопросом.

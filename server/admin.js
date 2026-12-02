@@ -17,7 +17,7 @@ td,th{border-bottom:1px solid #eee;padding:4px 6px;text-align:left;vertical-alig
 .warn{color:#b26a00}.error{color:#a00}form{display:inline}</style></head><body>
 <h1>AVA · WhatsApp <span class="badge">${esc(stats.mode)}</span></h1>
 <p>Провайдер: ${esc(stats.provider)} ${stats.providerConfigured ? '✓ ключи заданы' : '<b class="error">ключи не заданы</b>'} ·
-Виды: ${esc(stats.kinds.join(', ') || '— (все выключены)')} · ИИ: ${esc(stats.ai)} ·
+Виды: ${esc(stats.kinds.join(', ') || '— (все выключены)')} · ИИ: ${esc(stats.ai)} · ManyChat (Instagram/Messenger): ${esc(stats.mcAi || 'off')}${stats.mcConfigured ? '' : ' (без токена)'} ·
 Allowlist: ${esc(stats.allowlist.join(', ') || '—')} · Сверка: ${esc(stats.lastReconcile || 'ещё не было')}
 ${stats.stuck ? `<br><b class="error">Зависли в отправке: ${stats.stuck} — проверить вручную, сервер их не повторяет</b>` : ''}</p>
 <h2>За 7 дней</h2><table><tr><th>вид</th><th>статус</th><th>доставка</th><th>шт.</th></tr>${counts || '<tr><td colspan=4>пусто</td></tr>'}</table>
@@ -29,7 +29,7 @@ ${rows(stats.stoplist, [(r) => esc(r.phone), (r) => 'стоп: ' + esc(r.reason)
 ${rows(stats.bad, [(r) => esc(r.phone), (r) => 'не в WhatsApp ' + esc(r.code), (r) => tz(r.at, cfg.TIMEZONE)])}</table>
 <p><form method="post" action="/admin/unstop?k=${esc(encodeURIComponent(key))}"><input name="phone" placeholder="номер целиком"> <button>Снять стоп / пометку</button></form></p>
 <h2>Входящие (inbox)</h2><table><tr><th>когда</th><th>номер</th><th>текст</th><th>статус</th><th>заметка</th></tr>
-${rows(inbox, [(r) => tz(r.at, cfg.TIMEZONE), (r) => esc(mask(r.phone)), (r) => esc(String(r.text || '').slice(0, 140)), (r) => esc(r.status), (r) => esc(r.note || '')])}</table>
+${rows(inbox, [(r) => tz(r.at, cfg.TIMEZONE), (r) => esc(String(r.phone).startsWith('mc:') ? r.phone : mask(r.phone)), (r) => esc(String(r.text || '').slice(0, 140)), (r) => esc(r.status), (r) => esc(r.note || '')])}</table>
 <h2>Журнал (200)</h2><table><tr><th>когда</th><th></th><th>вид</th><th>ref</th><th>номер</th><th>что</th></tr>
 ${rows(events, [(r) => tz(r.at, cfg.TIMEZONE), (r) => `<span class="${esc(r.level)}">${esc(r.level)}</span>`, (r) => esc(r.kind || ''), (r) => esc(String(r.ref || '').slice(0, 24)), (r) => esc(r.phone || ''), (r) => esc(r.msg) + (r.data ? `<br><small>${esc(String(r.data).slice(0, 400))}</small>` : '')])}</table>
 </body></html>`;

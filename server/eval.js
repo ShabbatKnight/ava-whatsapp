@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { guard } = require('./ai');
+const { mcRules } = require('./manychat');
 
 const CASES_PATH = path.join(__dirname, '..', 'knowledge', 'eval-cases.json');
 
@@ -38,13 +39,17 @@ function check(c, d, studioDigits) {
   return { ok: issues.length === 0, issues };
 }
 
-async function runEval(ai, { studioDigits = '', cases = JSON.parse(fs.readFileSync(CASES_PATH, 'utf8')), now = new Date() } = {}) {
+
+async function runEval(ai, { studioDigits = '', cases = JSON.parse(fs.readFileSync(CASES_PATH, 'utf8')), now = new Date(), filter = null } = {}) {
   const results = [];
-  for (const c of cases) {
+  for (const c of filter ? cases.filter(filter) : cases) {
     const soon = new Date(now.getTime() + 2 * 3600e3 + 10 * 60e3).toISOString().slice(11, 16); // +10 мин по Израилю
-    const context = `Сейчас: ${now.toISOString().slice(0, 16)} UTC (Израиль +2).\n${(c.context || '').replace('{SOON}', soon) || 'Записей этого номера на ближайшие 4 месяца в системе не найдено (клиент мог записаться с другим номером).'}`;
+    const body = c.channel === 'mc'
+      ? `${mcRules(c.mcChannel === 'facebook' ? 'Facebook Messenger' : 'Instagram Direct', c.who)}${c.context ? `\n${c.context}` : ''}`
+      : (c.context || '').replace('{SOON}', soon) || 'Записей этого номера на ближайшие 4 месяца в системе не найдено (клиент мог записаться с другим номером).';
+    const context = `Сейчас: ${now.toISOString().slice(0, 16)} UTC (Израиль +2).\n${body}`;
     const d = await ai.decide({ history: c.history, context });
-    results.push({ id: c.id, expect: `${c.action}/${c.lang}`, got: d, ...check(c, d, studioDigits) });
+    results.push({ id: c.channel === 'mc' ? `[mc] ${c.id}` : c.id, expect: `${c.action}/${c.lang}`, got: d, ...check(c, d, studioDigits) });
   }
   return { total: results.length, passed: results.filter((r) => r.ok).length, results };
 }
@@ -62,7 +67,7 @@ module.exports = { runEval, renderEval, check, scriptLang, CASES_PATH };
 if (require.main === module) {
   const { createAi } = require('./ai');
   const ai = createAi({ apiKey: process.env.ANTHROPIC_API_KEY, model: process.env.WA_AI_MODEL || 'claude-sonnet-5-5' });
-  runEval(ai, { studioDigits: '972549928837' }).then((r) => {
+  runEval(ai, { studioDigits: '972549928837', filter: process.argv[2] === 'mc' ? (c) => c.channel === 'mc' : null }).then((r) => {
     for (const x of r.results) console.log(`${x.ok ? '✓' : '✗'} ${x.id} [${x.got.action}] ${x.got.reply || x.got.error || ''}${x.issues.length ? `  ← ${x.issues.join('; ')}` : ''}`);
     console.log(`\n${r.passed}/${r.total}`);
   });

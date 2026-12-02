@@ -4,6 +4,7 @@ const express = require('express');
 const { KINDS } = require('./templates');
 const { renderAdmin } = require('./admin');
 const { runEval, renderEval } = require('./eval');
+const { parseInbound } = require('./manychat');
 
 function safeEq(a, b) {
   const A = Buffer.from(String(a || '')), B = Buffer.from(String(b || ''));
@@ -69,13 +70,13 @@ function draftPage(v, q, msg) {
   const qs = `e=${encodeURIComponent(q.e)}&s=${encodeURIComponent(q.s)}`;
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>AVA · draft</title>
 <style>body{font-family:system-ui,-apple-system,sans-serif;max-width:560px;margin:16px auto;padding:0 14px;color:#111}h1{font-size:18px}.m{padding:8px 10px;border-radius:10px;margin:6px 0;background:#f2f2f2}.m.out{background:#e6f4ea;margin-left:40px}.m.in{margin-right:40px}small{color:#666}textarea{width:100%;box-sizing:border-box;min-height:140px;font:16px system-ui;padding:10px;border-radius:10px;border:1px solid #999}button{width:100%;padding:14px;margin:8px 0;border-radius:10px;border:0;font-size:16px}.send{background:#111;color:#fff}.skip{background:#eee}.note{background:#fff7d6;padding:8px 10px;border-radius:8px}.ok{background:#e6f4ea;padding:8px 10px;border-radius:8px}</style></head>
-<body><p><b>self / AVA / photography</b> · WhatsApp</p><h1>${v.kind === 'handoff' ? 'Handoff' : 'Draft reply'} · ${escHtml(v.phoneMasked)}</h1>
+<body><p><b>self / AVA / photography</b> · ${escHtml(v.channelLabel || 'WhatsApp')}${v.chatUrl ? ` · <a href="${escHtml(v.chatUrl)}">open chat</a>` : ''}</p><h1>${v.kind === 'handoff' ? 'Handoff' : 'Draft reply'} · ${escHtml(v.phoneMasked)}</h1>
 ${msg ? `<p class="${msg.ok ? 'ok' : 'note'}">${escHtml(msg.text)}</p>` : ''}
 ${dec.reason ? `<p class="note">Reason: ${escHtml(dec.reason)}</p>` : ''}
 <h3>Conversation (last 7 days)</h3>${hist || '<p>—</p>'}
-${closed ? `<p class="ok">Status: ${escHtml(v.status)}${v.sent_text ? ` — sent: «${escHtml(v.sent_text)}»` : ''}</p>` : !v.windowOpen ? '<p class="note">More than 24 h since the client\'s last message — reply from the WhatsApp Business app.</p>' : `
+${closed ? `<p class="ok">Status: ${escHtml(v.status)}${v.sent_text ? ` — sent: «${escHtml(v.sent_text)}»` : ''}</p>` : !v.windowOpen ? `<p class="note">More than 24 h since the client's last message — reply from ${v.channel && v.channel !== 'whatsapp' ? 'the Instagram app or ManyChat Live Chat' : 'the WhatsApp Business app'}.</p>` : `
 <form method="post" action="/ai/d/${v.id}?${qs}"><h3>Reply to send</h3><textarea name="text"${rtl(v.reply)}>${escHtml(v.reply || '')}</textarea>
-<button class="send" name="action" value="send">Send to client</button><button class="skip" name="action" value="skip">Don't send (I'll reply in the app)</button></form>`}
+<button class="send" name="action" value="send">Send to client</button><button class="skip" name="action" value="skip">Don't send (I'll reply in the app)${v.channel && v.channel !== 'whatsapp' ? ` — bot pauses in this chat` : ''}</button></form>`}
 </body></html>`;
 }
 
@@ -84,7 +85,7 @@ function createApp({ cfg, service, store, provider }) {
   app.disable('x-powered-by');
   app.set('trust proxy', true);
 
-  app.get('/health', (req, res) => res.json({ ok: true, version: cfg.VERSION, mode: cfg.MODE, kinds: cfg.KINDS, provider: provider.name, providerConfigured: provider.configured() }));
+  app.get('/health', (req, res) => res.json({ ok: true, version: cfg.VERSION, mode: cfg.MODE, kinds: cfg.KINDS, provider: provider.name, providerConfigured: provider.configured(), mc: cfg.MC ? cfg.MC.AI : 'off' }));
 
   // ---------- вебхук провайдера: сырое тело нужно для подписи ----------
   app.post('/wa/webhook', express.raw({ type: '*/*', limit: '1mb' }), (req, res) => {
@@ -101,6 +102,21 @@ function createApp({ cfg, service, store, provider }) {
 
   app.use(express.json({ limit: '256kb' }));
   app.use(express.urlencoded({ extended: false }));
+
+  // ---------- ManyChat: Instagram Direct / Facebook Messenger ----------
+  // Default Reply → External Request POST сюда, заголовок X-AVA-Key: <MC_SECRET>. Отвечаем сразу 200 с пустым JSON {}
+  // (без контента — ManyChat сам ничего клиенту не шлёт), ответ ИИ уходит позже через ManyChat API.
+  app.post('/mc/inbound', express.json({ type: () => true, limit: '64kb' }), (req, res) => {
+    const auth = req.get('x-ava-key') || String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    if (!cfg.MC || !cfg.MC.secret || !safeEq(auth, cfg.MC.secret)) {
+      service.log('warn', 'ManyChat: неверный или пустой ключ — отклонено');
+      return res.status(401).json({});
+    }
+    const m = parseInbound(req.body);
+    if (!m) { service.log('warn', 'ManyChat: тело без subscriber_id'); return res.status(400).json({}); }
+    try { service.handleMcInbound(m); } catch (e) { service.log('error', `ManyChat вход: ${e.message}`); }
+    res.status(200).json({});
+  });
 
   // ---------- общий вход для терминала, галерей, Spot ----------
   app.post('/wa/send', async (req, res) => {
@@ -197,7 +213,9 @@ function createApp({ cfg, service, store, provider }) {
     if (!service.ai || !service.ai.configured()) return res.status(400).send('ANTHROPIC_API_KEY not set');
     if (evalBusy) return res.status(429).send('eval already running');
     evalBusy = true;
-    try { res.set('Cache-Control', 'no-store').send(renderEval(await runEval(service.ai, { studioDigits: cfg.STUDIO_WA }))); } catch (e) { res.status(500).send(String(e.message)); } finally { evalBusy = false; }
+    // ?only=mc — только кейсы Instagram/Messenger (2–3 запроса к модели вместо ~30)
+    const filter = req.query.only === 'mc' ? (c) => c.channel === 'mc' : null;
+    try { res.set('Cache-Control', 'no-store').send(renderEval(await runEval(service.ai, { studioDigits: cfg.STUDIO_WA, filter }))); } catch (e) { res.status(500).send(String(e.message)); } finally { evalBusy = false; }
   });
   app.post('/admin/reconcile', async (req, res) => {
     if (!adminOk(req)) return res.status(401).end();
