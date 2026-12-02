@@ -35,9 +35,15 @@ function createNotifier({ token, chatId, base = 'https://api.telegram.org' }, fe
     return send(html, rows);
   }
 
+  // Новое правило из правки Влада: Undo — отменить правило, All rules — список активных правил
+  async function learned({ rule, undoUrl, allUrl, warn }) {
+    const html = `🧠 New rule learned from your edit: "${esc(rule)}"${warn ? `\n\n⚠️ ${esc(warn)}` : ''}`;
+    return send(html, [[{ text: '↩️ Undo', url: undoUrl }, { text: '📋 All rules', url: allUrl }]]);
+  }
+
   async function alert(text) { return send(`⚠️ <b>ava-whatsapp</b>: ${esc(text)}`); }
 
-  return { draft, handoff, alert, configured, send };
+  return { draft, handoff, learned, alert, configured, send };
 }
 
 module.exports = { createNotifier, esc };

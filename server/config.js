@@ -47,6 +47,9 @@ function loadConfig(env = process.env) {
     // ИИ-ответы: модель Claude, черновики и передачи — Владу в Telegram (бот задач)
     AI_KEY: env.ANTHROPIC_API_KEY || '',
     AI_MODEL: env.WA_AI_MODEL || 'claude-sonnet-5-5',
+    // обучение на правках черновиков: правило из правки Влада → блок «Правила из правок Влада» в промпте ИИ
+    LEARN: String(env.LEARN_FROM_EDITS || 'on').toLowerCase() !== 'off',
+    LEARN_LIMIT: Number(env.LEARN_RULES_LIMIT || 200),      // больше — в промпт идут самые новые N, Владу предупреждение
     AI_DEBOUNCE_SEC: Number(env.WA_AI_DEBOUNCE_SEC || 40),   // ждать тишины после последнего сообщения клиента
     TG_TOKEN: env.TG_BOT_TOKEN || '',
     TG_CHAT_ID: env.TG_CHAT_ID || '129923607',             // личка Влада

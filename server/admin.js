@@ -17,7 +17,8 @@ td,th{border-bottom:1px solid #eee;padding:4px 6px;text-align:left;vertical-alig
 .warn{color:#b26a00}.error{color:#a00}form{display:inline}</style></head><body>
 <h1>AVA · WhatsApp <span class="badge">${esc(stats.mode)}</span></h1>
 <p>Провайдер: ${esc(stats.provider)} ${stats.providerConfigured ? '✓ ключи заданы' : '<b class="error">ключи не заданы</b>'} ·
-Виды: ${esc(stats.kinds.join(', ') || '— (все выключены)')} · ИИ: ${esc(stats.ai)} · ManyChat (Instagram/Messenger): ${esc(stats.mcAi || 'off')}${stats.mcConfigured ? '' : ' (без токена)'} ·
+Виды: ${esc(stats.kinds.join(', ') || '— (все выключены)')} · ИИ: ${esc(stats.ai)} · ManyChat (Instagram/Messenger): ${esc(stats.mcAi || 'off')}${stats.mcConfigured ? '' : ' (без токена)'} · Правила из правок: ${esc(stats.learn || 'on')}, активных ${Number(stats.learnedRules || 0)} (<a href="/ai/rules?k=${esc(encodeURIComponent(key))}">список</a>)
+·
 Allowlist: ${esc(stats.allowlist.join(', ') || '—')} · Сверка: ${esc(stats.lastReconcile || 'ещё не было')}
 ${stats.stuck ? `<br><b class="error">Зависли в отправке: ${stats.stuck} — проверить вручную, сервер их не повторяет</b>` : ''}</p>
 <h2>За 7 дней</h2><table><tr><th>вид</th><th>статус</th><th>доставка</th><th>шт.</th></tr>${counts || '<tr><td colspan=4>пусто</td></tr>'}</table>

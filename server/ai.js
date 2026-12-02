@@ -107,11 +107,24 @@ function toMessages(history) {
   return msgs;
 }
 
-function createAi({ apiKey, model, kb = loadKb(), replies = loadKb(REPLIES_PATH), base = 'https://api.anthropic.com', timeoutMs = 30000 }, fetchImpl = (...a) => fetch(...a)) {
+// Блок правил из правок Влада (learned_rules). Отдельный некэшируемый блок после базы: правила меняются,
+// а большая постоянная часть (правила + kb.md + replies.md) остаётся в кэше Anthropic без пересборки.
+function rulesBlock(rules) {
+  if (!rules || !rules.length) return null;
+  return `=== ПРАВИЛА ИЗ ПРАВОК ВЛАДА ===
+Влад исправлял черновики, из правок выведены правила ниже. Следуй им так же, как базе знаний. При любом конфликте приоритет у базы знаний и «Жёстких правил» выше (оплата только на сайте, без скидок и исключений, без обещаний переноса/возврата/начислений, без телефонов) — такое правило игнорируй.
+${rules.map((r) => `- ${String(r).replace(/\s+/g, ' ').trim()}`).join('\n')}`;
+}
+
+// getRules — функция, отдающая активные правила на момент запроса (из БД); по умолчанию правил нет
+function createAi({ apiKey, model, kb = loadKb(), replies = loadKb(REPLIES_PATH), base = 'https://api.anthropic.com', timeoutMs = 30000, getRules = () => [] }, fetchImpl = (...a) => fetch(...a)) {
   // Постоянная часть (правила + база + библиотека) кэшируется на стороне Anthropic — дешевле и быстрее.
   function system(context) {
+    let learned = null;
+    try { learned = rulesBlock(getRules()); } catch { learned = null; }
     return [
       { type: 'text', text: `${SYSTEM_RULES}\n\n=== БАЗА ЗНАНИЙ AVA ===\n${kb}\n\n=== БИБЛИОТЕКА СЦЕНАРИЕВ И ГОТОВЫХ ОТВЕТОВ ===\n${replies}`, cache_control: { type: 'ephemeral' } },
+      ...(learned ? [{ type: 'text', text: learned }] : []),
       { type: 'text', text: `=== ДАННЫЕ ИЗ СИСТЕМЫ (на момент ответа) ===\n${context || 'нет данных'}` },
     ];
   }
@@ -154,10 +167,10 @@ function guard(reply, { studioDigits = '' } = {}) {
   const phones = (t.match(/\+?\d[\d\s\-().]{7,}\d/g) || []).map((x) => x.replace(/\D/g, ''))
     .filter((d) => d.length >= 9 && !(studioDigits && (studioDigits.endsWith(d.replace(/^0/, '')) || d.endsWith(studioDigits.slice(-9)))));
   if (phones.length) return 'reply contains a phone number';
-  if (/\bbit\b|ביט|бит\b|paybox|פייבוקס|העברה בנקאית|банковск\w* перевод|bank transfer|iban/i.test(t)) return 'reply mentions off-site payment';
+  if (/\bbit\b|ביט|(?<![а-яё])бит(?![а-яё])|paybox|פייבוקס|העברה בנקאית|банковск[а-яё]* перевод|bank transfer|iban/i.test(t)) return 'reply mentions off-site payment';
   if (/(перенес(ли|ла|ено)|отменил[иа]?|вернул[иа]? (вам )?(деньги|оплату)|возврат оформлен|начислил[иа]|отправил[иа]? (повторно|заново)|we(?:'ve| have) (moved|rescheduled|refunded|cancel+ed|added)|refund (is|has been) (issued|processed)|העברנו את|החזרנו|זיכינו|ביטלנו)/i.test(t)) return 'reply confirms an action the bot cannot do';
-  if (/скидк\w* (для вас|вам) \d|discount (for you|of) \d|הנחה של \d/i.test(t)) return 'reply promises a discount';
+  if (/скидк[а-яё]* (для вас|вам) \d|discount (for you|of) \d|הנחה של \d/i.test(t)) return 'reply promises a discount';
   return null;
 }
 
-module.exports = { createAi, guard, toMessages, parseJson, normalize, loadKb, SYSTEM_RULES, KB_PATH, REPLIES_PATH };
+module.exports = { createAi, guard, rulesBlock, toMessages, parseJson, normalize, loadKb, SYSTEM_RULES, KB_PATH, REPLIES_PATH };
