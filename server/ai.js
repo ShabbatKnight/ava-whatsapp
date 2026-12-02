@@ -167,7 +167,7 @@ function guard(reply, { studioDigits = '' } = {}) {
   const phones = (t.match(/\+?\d[\d\s\-().]{7,}\d/g) || []).map((x) => x.replace(/\D/g, ''))
     .filter((d) => d.length >= 9 && !(studioDigits && (studioDigits.endsWith(d.replace(/^0/, '')) || d.endsWith(studioDigits.slice(-9)))));
   if (phones.length) return 'reply contains a phone number';
-  if (/\bbit\b|ביט|(?<![а-яё])бит(?![а-яё])|paybox|פייבוקס|העברה בנקאית|банковск[а-яё]* перевод|bank transfer|iban/i.test(t)) return 'reply mentions off-site payment';
+  if (/\bbit\b|(?<![\u0590-\u05FF])[בוהלמש]?ביט(?![\u0590-\u05FF])|(?<![а-яё])бит(?![а-яё])|paybox|פייבוקס|העברה בנקאית|банковск[а-яё]* перевод|bank transfer|iban/i.test(t)) return 'reply mentions off-site payment';
   if (/(перенес(ли|ла|ено)|отменил[иа]?|вернул[иа]? (вам )?(деньги|оплату)|возврат оформлен|начислил[иа]|отправил[иа]? (повторно|заново)|we(?:'ve| have) (moved|rescheduled|refunded|cancel+ed|added)|refund (is|has been) (issued|processed)|העברנו את|החזרנו|זיכינו|ביטלנו)/i.test(t)) return 'reply confirms an action the bot cannot do';
   if (/скидк[а-яё]* (для вас|вам) \d|discount (for you|of) \d|הנחה של \d/i.test(t)) return 'reply promises a discount';
   return null;

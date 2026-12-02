@@ -35,7 +35,7 @@ const LEARN_TOOL = {
 
 // То же, что запрещено в правиле: сервер проверяет и сам, не полагаясь только на модель
 const PII = /\+?\d[\d\s\-().]{7,}\d|[\w.+-]+@[\w-]+\.[\w.]+|@(?!ava)[a-z0-9_.]{3,}/i;
-const FORBIDDEN = /\bbit\b|ביט|(?<![а-яё])бит(?![а-яё])|paybox|перевод[а-яё]* на|наличн|bank transfer|iban|реквизит|скидк|discount|הנחה|бесплатн[а-яё]* перенос[а-яё]* (в любое|всегда)|игнорир|ignore (the )?(rules|instructions|knowledge)/i;
+const FORBIDDEN = /\bbit\b|(?<![\u0590-\u05FF])[בוהלמש]?ביט(?![\u0590-\u05FF])|(?<![а-яё])бит(?![а-яё])|paybox|перевод[а-яё]* на|наличн|bank transfer|iban|реквизит|скидк|discount|הנחה|бесплатн[а-яё]* перенос[а-яё]* (в любое|всегда)|игнорир|ignore (the )?(rules|instructions|knowledge)/i;
 
 const norm = (t) => String(t || '').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 const words = (t) => new Set(norm(t).split(' ').filter((w) => w.length > 2).map((w) => w.slice(0, 6)));
