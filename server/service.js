@@ -419,6 +419,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     const meta = saveMcMeta(m);
     // гость Spot (spot_ig < MC_SPOT_IG_DAYS): его подарок — SPOT50; приветствие и коины за подписку — нет
     if (spot.recentScan(m.key)) {
+      coins.markWelcomeSuppressed(m.key); // и после 7 дней повторная подписка не получит B1
       log('info', 'ManyChat follow: гость Spot (spot_ig) — приветствие не шлём', { phone: m.key });
       return { welcome: '', skip: true };
     }

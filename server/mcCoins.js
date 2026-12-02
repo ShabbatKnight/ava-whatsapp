@@ -100,7 +100,7 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
   function onFollow(key, meta) {
     // уже получал приветствие (или бонус за подписку до раунда 8) — повторная подписка, не шлём
     const done = q.coinsFollowByKey.get(key);
-    const greeted = Boolean(q.msgHasSource.get(key, 'mc_welcome'));
+    const greeted = Boolean(q.msgHasSource.get(key, 'mc_welcome')) || Boolean((q.kvGet.get(`mcwelcome_suppressed:${key}`) || {}).v);
     if (done || greeted) { log('info', `ManyChat follow: ${done ? 'бонус за подписку уже был' : 'приветствие уже отправлялось'} — не шлём`, { phone: key }); return { welcome: '', skip: true }; }
     const w = welcome(meta);
     q.msgAdd.run(key, iso(), 'out', 'mc_welcome', w.text);
@@ -108,10 +108,28 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
     return { welcome: w.text, lang: w.lang, skip: false };
   }
 
+  // приветствие подавлено (гость Spot) — запоминаем: повторная подписка после 7 дней тоже не получает B1
+  function markWelcomeSuppressed(key) { q.kvSet.run(`mcwelcome_suppressed:${key}`, iso()); }
+
   // ---------- начисление за сторис ----------
+  // Перед начислением — история Loyalty счёта: «Instagram story mention» (и «(AVA Spot)» — начисления Spot) за 30 дней → не начисляем
+  // (защита от двойных коинов, если сторис шла и через Spot). Историю прочитать не удалось — тоже не начисляем.
   async function award(key, meta, email, row) {
     const c = await loyalty.contactByEmail(email, { first: meta.firstName || meta.igUsername || '', last: meta.firstName ? meta.lastName : '' });
     const acc = await loyalty.account(c.id);
+    if (!acc.created && loyalty.earnTransactions) {
+      let txs;
+      try { txs = await loyalty.earnTransactions(acc.id); } catch (e) {
+        q.coinsSet.run('failed', `check: ${String(e.message)}`.slice(0, 300), c.id, acc.id, iso(), row.rowId);
+        return { contact: c, account: acc, checkFailed: e };
+      }
+      const since = now() - C.storyDays * DAY;
+      const hit = txs.find((t) => /^Instagram story mention/.test(String(t.description || '')) && Date.parse(t.createdDate || 0) >= since);
+      if (hit) {
+        q.coinsSet.run('refused', `wix: story bonus ${String(hit.createdDate || '').slice(0, 10)}`, c.id, acc.id, iso(), row.rowId);
+        return { contact: c, account: acc, already: hit };
+      }
+    }
     await loyalty.earn(acc.id, row.amount, DESCR.story, row.idem);
     q.coinsSet.run('ok', null, c.id, acc.id, iso(), row.rowId);
     return { contact: c, account: acc };
@@ -145,6 +163,15 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
     if (!rowId) return null;
     try {
       const res = await award(key, meta, email, { amount: C.storyAmount, rowId, idem });
+      if (res.already) {
+        log('info', `ManyChat story: в Wix уже есть бонус за сторис за ${C.storyDays} дней (${String(res.already.createdDate || '').slice(0, 10)}) — не начисляем`, { phone: key });
+        return reply(key, T.storyThanks[lang](), 'story thanks (already in Wix)');
+      }
+      if (res.checkFailed) {
+        log('error', `ManyChat story: историю Loyalty прочитать не удалось — не начислено: ${res.checkFailed.message}`, { phone: key });
+        await tg(`⚠️ <b>${DESCR.story} NOT awarded</b> — could not read Wix Loyalty history. <b>Award manually after check</b>\n${who(meta, key)}\nEmail: <code>${esc(email)}</code>`);
+        return reply(key, pendingAt ? T.later[lang]() : T.storyThanks[lang](), 'story delayed (check failed)');
+      }
       log('info', `ManyChat story: начислено ${C.storyAmount}`, { phone: key });
       await tg(`🪙 <b>${DESCR.story}</b>: +${C.storyAmount} AVA Coins\n${who(meta, key)}\nEmail: <code>${esc(email)}</code> · Wix contact ${res.contact.created ? 'created' : 'found'}`);
       return reply(key, T.storyAwarded[lang](C.storyAmount), 'story awarded');
@@ -189,10 +216,20 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
   async function onStory(key, meta) {
     const nameLang = scriptLang(`${meta.firstName || ''} ${meta.lastName || ''}`) || LANG_BY_PROFILE[String(meta.language || '').toLowerCase().slice(0, 2)] || 'he';
     // гость Spot: коины начисляет Spot по почте гостя (раз в 30 дней на почту); почту не спрашиваем
+    let spotNotFound = false;
     if (isSpotGuest(key)) {
+      const spotMode = (cfg.MC.spot || {}).mode;
+      if (!on() || spotMode === 'dry') {
+        const why = !on() ? 'MC_COINS=off' : 'MC_SPOT=dry';
+        log('info', `ManyChat story (гость Spot): ${why} — Spot не вызываем`, { phone: key });
+        await tg(`⏸ <b>Story coins NOT awarded</b> (Spot guest, ${why})\n${who(meta, key)}`);
+        return reply(key, T.storyThanks[nameLang](), 'story thanks (Spot guest, coins off)');
+      }
       let r = null; let err = null;
       if (!spotStory) err = new Error('Spot story API not configured');
       else { try { r = await spotStory(mcId(key)); } catch (e) { err = e; } }
+      if (r && r.notFound) { spotNotFound = true; log('info', 'ManyChat story: Spot не нашёл гостя — обычная ветка сторис', { phone: key }); }
+    if (!spotNotFound) {
       const lang = (r && ['he', 'en', 'ru'].includes(r.lang)) ? r.lang : nameLang;
       if (err || !r || r.ok === false) {
         const why = err ? err.message : String((r && r.reason) || 'error');
@@ -202,12 +239,15 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
       }
       if (r.awarded) {
         const n = Number(r.amount) || C.storyAmount;
+        // запись в mc_coins — чтобы лимит 30 дней на аккаунт действовал и для обычной ветки сторис
+        q.coinsAdd.run(iso(), key, null, 'story', n, 'ok', 'spot');
         log('info', `ManyChat story (гость Spot): Spot начислил ${n}`, { phone: key });
         await tg(`🪙 <b>${DESCR.story}</b> (Spot guest): +${n} AVA Coins — awarded by Spot\n${who(meta, key)}`);
         return reply(key, T.storyAwarded[lang](n), 'story awarded (Spot)');
       }
       log('info', `ManyChat story (гость Spot): без начисления — ${r.reason || 'not awarded'}`, { phone: key });
       return reply(key, T.storyThanks[lang](), 'story thanks (Spot: not awarded)');
+    }
     }
 
     const email = knownEmail(key);
@@ -226,7 +266,7 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
     return awardStory(key, meta, email, nameLang);
   }
 
-  return { welcome, onFollow, onInbound, onStory, extractEmail, textLang, signupLink, followLink };
+  return { welcome, onFollow, onInbound, onStory, extractEmail, textLang, signupLink, followLink, markWelcomeSuppressed };
 }
 
 module.exports = { createMcCoins, extractEmail, textLang, scriptLang, WELCOME, WELCOME_OTHER_LINE, T };

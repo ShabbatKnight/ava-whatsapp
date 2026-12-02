@@ -629,8 +629,12 @@ test('раунд 8: гость Spot — без приветствия B1; сто
   assert.equal(s.MC.texts().at(-1), 'Спасибо, что отметили AVA в сторис! 🤍\nAVA');
   assert.ok(s.N.tg.some((x) => /Spot story coins NOT awarded — award manually/.test(x)));
   assert.ok(!s.MC.texts().some((t) => /почту|מייל|email address/i.test(t)), 'почту не спрашивали');
-  // через 8 дней после скана — обычная сторис (спросить почту)
+  // Spot начислил — запись в mc_coins: через 8 дней (скан уже не «свежий») обычная ветка видит лимит 30 дней → только спасибо
   s.now.add(8 * 24 * H);
+  await s.service.handleMcStory(m({ first_name: 'Аня' }));
+  assert.equal(s.MC.texts().at(-1), 'Спасибо, что отметили AVA в сторис! 🤍\nAVA');
+  // через 31 день — обычная сторис (спросить почту)
+  s.now.add(23 * 24 * H);
   await s.service.handleMcStory(m({ first_name: 'Аня' }));
   assert.match(s.MC.texts().at(-1), /На какую почту их добавить\?/);
 });
@@ -644,7 +648,7 @@ test('раунд 8: mc-story клиент — POST, Bearer, тело {mc}, ра�
   });
   assert.deepEqual(await api.story('1'), { ok: true, awarded: true, amount: 5, lang: 'he', name: 'Dana', reason: null });
   assert.deepEqual(calls[0], { url: 'https://spot.test/api/spot/mc-story', method: 'POST', auth: 'Bearer int-tok', body: { mc: '1' } });
-  await assert.rejects(api.story('2'), /mc-story 404: guest not found/);
+  assert.equal((await api.story('2')).notFound, true, 'not_found — обычная ветка сторис');
 });
 
 // ---------- раунд 9: A4g «сертификат» ----------
@@ -695,4 +699,86 @@ test('A4: не claimed и до дедлайна — напоминание о д
   const o = setup({}, '2026-12-06T09:00:00Z');
   await visitAt(o, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z', { emailOptOut: true });
   assert.match(job(o, 'A4').reason, /opt-out/);
+});
+
+// ---------- раунд 10 ----------
+test('Р10-1: A1i ↔ A3 ≥ 30 мин — A1i не шлётся, если A3 ближе 30 мин или уже ушёл; A3 через < 30 мин после A1i — пересчёт planA3', async () => {
+  const s = setup({ MC_SPOT_INTRO_MIN: '240' }, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T09:58:00Z', '2026-12-06T09:59:00Z', '2026-12-06T10:05:00Z'); // A1i 13:58Z, A3 14:05Z
+  await at(s, '2026-12-06T13:58:00Z');
+  assert.equal(job(s, 'A1i').status, 'skipped'); assert.match(job(s, 'A1i').reason, /A3 within 30 min/);
+  const t = setup({ MC_SPOT_INTRO_MIN: '250' }, '2026-12-06T09:00:00Z');
+  await visitAt(t, '2026-12-06T09:58:00Z', '2026-12-06T09:59:00Z', '2026-12-06T10:05:00Z'); // A3 14:05Z, A1i 14:08Z
+  await at(t, '2026-12-06T14:05:00Z'); await at(t, '2026-12-06T14:08:00Z');
+  assert.equal(job(t, 'A3').status, 'sent'); assert.match(job(t, 'A1i').reason, /A3 already sent/);
+  // A1i ушёл в 13:58, A3 оказался на 14:10 → planA3: не раньше 14:28
+  const u = setup({ MC_SPOT_INTRO_MIN: '240' }, '2026-12-06T09:00:00Z');
+  await visitAt(u, '2026-12-06T09:58:00Z', '2026-12-06T09:59:00Z', '2026-12-06T10:45:00Z'); // A3 14:45Z
+  await at(u, '2026-12-06T13:58:00Z');
+  assert.equal(job(u, 'A1i').status, 'sent');
+  u.store.q.jobPlan.run('scheduled', '2026-12-06T14:10:00.000Z', '2026-12-06T14:10:00.000Z', 'test', null, '2026-12-06T13:59:00.000Z', job(u, 'A3').id);
+  await at(u, '2026-12-06T14:10:00Z');
+  assert.equal(job(u, 'A3').status, 'scheduled'); assert.ok(Date.parse(job(u, 'A3').send_at) >= Z('2026-12-06T14:28:00Z'), job(u, 'A3').send_at);
+});
+
+test('Р10-2: A1i ↔ d0 ≥ 30 мин (перенос на d0 + 30); A1i не при handoff и не сразу после сообщения гостя', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T10:00:00Z', '2026-12-06T10:01:00Z', '2026-12-06T10:50:00Z'); // A1i 11:00, d0 10:55
+  assert.equal(job(s, 'A1i').send_at, '2026-12-06T11:25:00.000Z'); assert.match(job(s, 'A1i').reason, /after d0/);
+  const t = setup({}, '2026-12-06T19:00:00Z');
+  await visitAt(t, '2026-12-06T19:30:00Z', '2026-12-06T19:31:00Z', '2026-12-06T20:25:00Z'); // вс 21:30 → A1i 22:30? нет: 22:00 — пропуск уже при скане
+  assert.equal(job(t, 'A1i').status, 'skipped');
+  const u = setup({}, '2026-12-06T09:00:00Z');
+  u.service.handleSpotScan(m());
+  u.now.set('2026-12-06T09:50:00Z'); await say(u, 'היי'); // гость написал за 10 мин до A1i
+  await at(u, '2026-12-06T10:00:00Z');
+  assert.equal(job(u, 'A1i').status, 'scheduled'); assert.equal(job(u, 'A1i').send_at, '2026-12-06T10:20:00.000Z');
+  const ai = { configured: () => true, async decide() { return { action: 'handoff', reason: 'x', urgency: 'normal', reply: '' }; } };
+  const h = setup({}, '2026-12-06T09:00:00Z', { ai });
+  h.service.handleSpotScan(m());
+  h.now.set('2026-12-06T09:10:00Z'); await say(h, 'can I talk to a person?');
+  h.now.set('2026-12-06T09:11:00Z'); await h.service.processAiDue();
+  await at(h, '2026-12-06T10:00:00Z');
+  assert.equal(job(h, 'A1i').status, 'cancelled');
+});
+
+test('Р10-4: сторис гостя Spot при MC_COINS=off или MC_SPOT=dry — Spot не вызываем, спасибо + Telegram ⏸', async () => {
+  for (const env of [{ MC_COINS: 'off' }, { MC_COINS: 'on', MC_SPOT: 'dry' }]) {
+    const s = setup(env, '2026-12-06T09:00:00Z');
+    s.service.handleSpotScan(m({ first_name: 'Аня' }));
+    s.MC.calls.length = 0;
+    await s.service.handleMcStory(m({ first_name: 'Аня' }));
+    assert.deepEqual(s.S.storyCalls, [], JSON.stringify(env));
+    assert.ok(s.N.tg.some((x) => /Story coins NOT awarded<\/b> \(Spot guest, MC_(COINS=off|SPOT=dry)\)/.test(x)));
+  }
+});
+
+test('Р10-5: A4 не раньше сообщения гостя + 30 мин — при планировании и перед отправкой', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z');
+  await at(s, '2026-12-06T14:00:00Z');
+  s.now.set('2026-12-07T08:30:00Z'); await say(s, 'שאלה'); // пн 10:30 → A4 ≥ 11:00
+  assert.equal(job(s, 'A4').send_at, '2026-12-07T09:00:00.000Z');
+  const t = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(t, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z');
+  await at(t, '2026-12-06T14:00:00Z');
+  t.store.q.msgAdd.run(`mc:${ID}`, '2026-12-07T08:30:00.000Z', 'in', null, 'x'); // сообщение без перепланирования
+  await at(t, '2026-12-07T08:45:00Z');
+  assert.equal(job(t, 'A4').status, 'scheduled'); assert.equal(job(t, 'A4').send_at, '2026-12-07T09:00:00.000Z');
+});
+
+test('Р10-6: подавленное приветствие гостя Spot запоминается — повторная подписка через 8 дней тоже без B1', () => {
+  const s = setup({ MC_COINS: 'on' }, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m());
+  assert.deepEqual(s.service.handleMcFollow(m()), { welcome: '', skip: true });
+  s.now.add(8 * 24 * H);
+  assert.deepEqual(s.service.handleMcFollow(m()), { welcome: '', skip: true });
+});
+
+test('Р10-7: Spot не нашёл гостя (not_found) → обычная ветка сторис (спросить почту)', async () => {
+  const s = setup({ MC_COINS: 'on' }, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m({ first_name: 'Аня' }));
+  s.S.story = { ok: false, notFound: true, awarded: false, reason: 'not_found' };
+  await s.service.handleMcStory(m({ first_name: 'Аня' }));
+  assert.match(s.MC.texts().at(-1), /На какую почту их добавить\?/);
 });

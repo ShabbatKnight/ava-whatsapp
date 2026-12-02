@@ -221,6 +221,7 @@ function createSpotApi({ url, token, timeoutMs = 5000 }, fetchImpl = (...a) => f
     try {
       const r = await fetchImpl(`${url}/api/spot/mc-story`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ mc: String(mc) }), signal: ctrl.signal });
       let j = null; try { j = await r.json(); } catch { /* не JSON */ }
+      if (j && /not.?found/i.test(String(j.reason || ''))) return { ok: false, notFound: true, awarded: false, amount: null, lang: j.lang || null, name: null, reason: String(j.reason) };
       if (!r.ok || !j || j.ok === false) throw new Error(`mc-story ${r.status}${j && j.reason ? `: ${j.reason}` : ''}`);
       return { ok: true, awarded: j.awarded === true, amount: Number(j.amount) || null, lang: j.lang || null, name: j.name || null, reason: j.reason || null };
     } catch (e) {
@@ -369,10 +370,23 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     const row = q.spotGet.get(mc);
     cancel(row, ['REC'], 'registered');
     if (dup) log('info', 'Spot registered: повтор того же события — расписание не меняем', ctx(mc));
+    if (!dup) fitA1iToD0(row);
     const a3 = planA3(row, { onlyNew: true });
     const a4 = dup ? q.jobGet.get(keyFor(row, 'A4')) : planA4(row);
     const out = (j) => (j ? { status: j.status, at: j.send_at, reason: j.reason } : null);
     return { status: 200, json: { ok: true, duplicate: dup, deadline: iso(deadlineOf(row)), A3: out(a3), A4: out(a4) } };
+  }
+
+  // A1i не ближе 30 мин к письму d0 (T_reg + 5 мин): перенос на d0 + 30 (в день визита до 22:00 и в окне), иначе пропуск
+  function fitA1iToD0(row) {
+    const j = q.jobGet.get(keyFor(row, 'A1i'));
+    if (!j || j.status !== 'scheduled' || !row.reg_at) return;
+    const d0 = Date.parse(row.reg_at) + 5 * MIN;
+    const at = Date.parse(j.send_at);
+    if (Math.abs(at - d0) >= S.introGapMin * MIN) return;
+    const want = d0 + S.introGapMin * MIN;
+    const r = slotFor(want, { ...visitOpts(row, row.last_at || iso()), floorMs: Math.max(now(), want) });
+    plan(j.key, row.mc, 'A1i', want, r.at != null ? { ...r, how: 'moved: ≥ 30 min after d0' } : { skip: `too close to d0 and no slot after d0 + ${S.introGapMin} min: ${r.skip}` });
   }
 
   const e1Opts = (row) => ({ tz, blockDates: cfg.BLOCK_DATES, eventDay: eventDayOf(row.event_id), shabbat: S.chainShabbat });
@@ -384,6 +398,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   // нижняя граница A3: T_reg + 1 ч; в пятницу (по Израилю) — T_reg + 35 мин
   const a3Floor = (reg) => reg + (T.parts(new Date(reg), tz).dow === 5 ? S.a3FriMin * MIN : S.a3MinHours * HOUR);
   const lastSentAt = (mc, exceptId) => { const x = (q.jobLastSent.get(mc, exceptId == null ? -1 : exceptId, mode() === 'dry' ? 'dry' : 'sent') || {}).at; return x ? Date.parse(x) : 0; };
+  const lastA1iAt = (mc) => { const x = (q.jobLastA1i.get(mc, mode() === 'dry' ? 'dry' : 'sent') || {}).at; return x ? Date.parse(x) : 0; };
   const lastInAt = (row) => { const li = q.mcLastIn.get(mcKey(row.mc)); const t = li ? Date.parse(li.at) : NaN; return Number.isFinite(t) ? t : 0; };
 
   // A3: T_reg + 4 ч в тот же календарный день (позже, иначе раньше), не раньше нижних границ:
@@ -398,7 +413,8 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     if (!row.last_at) return plan(key, row.mc, 'A3', desired, { skip: 'no known chat activity (no scan/click/message) — window unknown' }, { onlyNew });
     const ex = q.jobGet.get(key);
     const floor = Math.max(now(), a3Floor(reg), minAt, lastSentAt(row.mc, ex && ex.id) + (lastSentAt(row.mc, ex && ex.id) ? S.msgGapHours * HOUR : 0),
-      lastInAt(row) ? lastInAt(row) + S.a3AfterInMin * MIN : 0);
+      lastInAt(row) ? lastInAt(row) + S.a3AfterInMin * MIN : 0,
+      lastA1iAt(row.mc) ? lastA1iAt(row.mc) + S.introGapMin * MIN : 0); // A1i ↔ A3 ≥ 30 мин
     const e1 = { ymd: e1Day(row), notBefore: S.e1A3 };
     const o = { ...base(false), floorMs: floor, windowEndMs: winEnd(row.last_at), e1: bounds(row, [e1]) };
     const regDay = ymd(reg);
@@ -426,7 +442,9 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     const deadline = deadlineOf(row);
     const wEnd = winEnd(row.last_at);
     const desired = byDeadline ? deadline - S.a4BeforeDeadlineMin * MIN : wEnd - S.a4gBeforeEndMin * MIN;
-    const o = { ...base(false), floorMs: Math.max(now(), a3At + S.gapHours * HOUR, lastSentAt(row.mc, (q.jobGet.get(keyFor(row, 'A4')) || {}).id) + S.msgGapHours * HOUR),
+    const li = lastInAt(row);
+    const o = { ...base(false), floorMs: Math.max(now(), a3At + S.gapHours * HOUR, lastSentAt(row.mc, (q.jobGet.get(keyFor(row, 'A4')) || {}).id) + S.msgGapHours * HOUR,
+      li ? li + S.a3AfterInMin * MIN : 0), // гость писал — A4 не раньше его сообщения + 30 мин
       windowEndMs: byDeadline ? Math.min(deadline - S.a4DeadlineMarginMin * MIN, wEnd - S.a4EndMarginMin * MIN) : wEnd - S.a4EndMarginMin * MIN,
       e1: bounds(row, [{ ymd: ymd(a3At), notBefore: '23:59' }]) }; // '23:59' — весь день A3 закрыт
     const back = slotFor(desired, { ...o, dir: 'back' });
@@ -572,7 +590,20 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
 
     if (j.step === 'A1i') {
       if (!S.introUrl) return done(j, 'skipped', 'MC_SPOT_INTRO_URL not set');
-      const g = gate(visitOpts(row, row.last_at)); if (g) return g;
+      if (humanActive(key)) return done(j, 'cancelled', 'handoff / Vlad is handling this chat');
+      const vo = visitOpts(row, row.last_at);
+      const g = gate(vo); if (g) return g;
+      // A3 уже ушёл или стоит ближе 30 мин — знакомство не шлём
+      const a3 = row.reg_at ? q.jobGet.get(keyFor(row, 'A3')) : null;
+      if (a3 && ['sent', 'dry', 'sending'].includes(a3.status)) return done(j, 'skipped', 'A3 already sent');
+      if (a3 && a3.status === 'scheduled' && Math.abs(Date.parse(a3.send_at) - now()) < S.introGapMin * MIN) return done(j, 'skipped', `A3 within ${S.introGapMin} min`);
+      // гость писал < 30 мин назад — перенос на его сообщение + 30 мин (в день визита), иначе пропуск
+      const li = lastInAt(row);
+      if (li && now() - li < S.a3AfterInMin * MIN) {
+        const r = slotFor(li + S.a3AfterInMin * MIN, { ...vo, floorMs: now() });
+        if (r.skip) return done(j, 'skipped', `guest wrote recently; ${r.skip}`);
+        q.jobRetry.run(iso(r.at), 'guest wrote < 30 min ago', iso(), j.id); return 'deferred';
+      }
       return deliver(j, key, `${A1I}\n${S.introUrl}`, [], 'spot intro');
     }
 
@@ -589,6 +620,8 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       if (last && last + S.msgGapHours * HOUR > now()) return replanA3(row, `less than ${S.msgGapHours} h after previous message`);
       const li = lastInAt(row);
       if (li && now() - li < S.a3AfterInMin * MIN) return replanA3(row, 'guest wrote < 30 min ago');
+      const la = lastA1iAt(j.mc);
+      if (la && now() - la < S.introGapMin * MIN) return replanA3(row, `A1i less than ${S.introGapMin} min ago`);
     } else {
       a3 = q.jobGet.get(sibling(j, 'A3'));
       // в режиме on A3 должен быть реально отправлен (dry не считается)
@@ -597,6 +630,12 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       if (ymd(Date.parse(a3.sent_at)) === ymd(now())) return done(j, 'skipped', 'same day as A3');
       if (Date.parse(a3.sent_at) + S.gapHours * HOUR > now()) return done(j, 'skipped', `less than ${S.gapHours} h after A3`);
       o = { ...base(false), windowEndMs: wEnd - S.a4EndMarginMin * MIN, e1: bounds(row, [{ ymd: ymd(Date.parse(a3.sent_at)), notBefore: '23:59' }]) };
+      const li = lastInAt(row);
+      if (li && now() - li < S.a3AfterInMin * MIN) {
+        const r = slotFor(li + S.a3AfterInMin * MIN, { ...o, dir: 'forward', floorMs: now() });
+        if (r.skip) return done(j, 'skipped', `guest wrote recently; ${r.skip}`);
+        q.jobRetry.run(iso(r.at), 'guest wrote < 30 min ago', iso(), j.id); log('info', `A4: гость писал недавно — перенос на ${iso(r.at)}`, ctx(j.mc)); return 'deferred';
+      }
       const g = gate(o); if (g) return g;
       const gp = msgGap(o); if (gp) return gp;
     }

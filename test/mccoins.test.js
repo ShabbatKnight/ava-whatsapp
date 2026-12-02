@@ -163,7 +163,8 @@ test('сторис: email известен → +5 «Instagram story mention» (�
   await s.service.handleMcStory(p({ first_name: 'Аня', last_input_text: 'other@mail.com' }));
   assert.equal(s.W.earned.length, 1);
   const paths = s.W.calls.map((c) => `${c.method} ${c.path.split('?')[0]}`);
-  assert.deepEqual(paths, ['POST /contacts/v4/contacts/query', 'GET /loyalty-accounts/v1/accounts/fetch-by', `POST /loyalty-accounts/v1/accounts/${AID}/earn-points`], 'без проверки истории за подписку, без меток и участников');
+  assert.deepEqual(paths, ['POST /contacts/v4/contacts/query', 'GET /loyalty-accounts/v1/accounts/fetch-by', 'POST /loyalty-transactions/v1/loyalty-transactions/query', `POST /loyalty-accounts/v1/accounts/${AID}/earn-points`],
+    'перед начислением — история сторис за 30 дней (защита от двойных коинов со Spot); без меток и участников');
   assert.equal(s.W.earned[0].description, 'Instagram story mention'); assert.equal(s.W.earned[0].amount, 5);
   assert.equal(s.W.earned[0].idempotencyKey, guidFrom('987654321story2026-12-03'));
   assert.equal(s.W.earned[0].appId, '553c79f3-5625-4f38-b14b-ef7c0d1e87df');
@@ -225,4 +226,22 @@ test('сторис гостя Spot без настроенного Spot (SPOT_UR
   assert.match(s.M.texts()[0], /^Спасибо, что отметили AVA в сторис! 🤍\nAVA$/);
   assert.match(s.N.tg[0], /Spot story coins NOT awarded — award manually/);
   assert.equal(s.W.calls.length, 0);
+});
+
+test('Р10-3: сторис — в Wix уже «Instagram story mention (AVA Spot)» за 30 дней → не начисляем, спасибо, без Telegram', async () => {
+  const s = setup();
+  s.W.contacts.set('anya@mail.com', CID); s.W.accounts.set(CID, AID);
+  s.W.tx.push({ id: 't-spot', accountId: AID, transactionType: 'EARN', amount: 5, description: 'Instagram story mention (AVA Spot)', createdDate: '2026-11-28T10:00:00Z', earnInfo: {} });
+  s.store.q.kvSet.run('mcemail:mc:987654321', 'anya@mail.com');
+  await s.service.handleMcStory(p({ first_name: 'Аня' }));
+  assert.equal(s.W.earned.length, 0);
+  assert.match(s.M.texts()[0], /^Спасибо, что отметили AVA в сторис! 🤍\nAVA$/);
+  assert.equal(s.N.tg.length, 0);
+  // старше 30 дней — начисляем
+  const t = setup();
+  t.W.contacts.set('anya@mail.com', CID); t.W.accounts.set(CID, AID);
+  t.W.tx.push({ id: 't-old', accountId: AID, transactionType: 'EARN', amount: 5, description: 'Instagram story mention', createdDate: '2026-10-01T10:00:00Z', earnInfo: {} });
+  t.store.q.kvSet.run('mcemail:mc:987654321', 'anya@mail.com');
+  await t.service.handleMcStory(p({ first_name: 'Аня' }));
+  assert.equal(t.W.earned.length, 1);
 });
