@@ -24,10 +24,17 @@ function textLang(text) {
 const residual = (text) => String(text || '').replace(EMAIL_RE, ' ').replace(/[^\p{L}\p{N}?]+/gu, ' ').trim();
 
 // ---------- тексты ----------
-// Приветствие: тексты Влада 10.11 (дословно, суммы подставляются из настроек). Язык не определился → иврит + строка на английском.
+// Приветствие B1: спецификация 2.12.2026 (₪25 = 5 сразу + 20 за регистрацию; суммы из настроек, итог — их сумма).
+// Язык не определился → иврит + строка на английском.
 const WELCOME = {
-  he: (f, s) => `היי! תודה על המעקב אחרי AVA :) נשמח לתת לכם ₪${f} ראשונים לצילומים. נוסיף אותם כנקודות באתר, ואחרי ההרשמה תקבלו עוד ₪${s}. בסך הכול תהיה לכם הנחה של ₪${f + s} על סשן צילום. לאיזו כתובת מייל להוסיף את המתנה?`,
-  ru: (f, s) => `Привет! Спасибо, что подписались на AVA :) Хотим подарить вам первые ₪${f} на фотосессию. Начислим их бонусами на сайте, а после регистрации вы получите ещё ₪${s}. Всего получится ₪${f + s} скидки на съёмку. На какую почту добавить подарок?`,
+  he: (f, s) => `היי! תודה על המעקב אחרי AVA 🤍 יש לכם ₪${f + s} מתנה לסשן הצילום הראשון. כתבו לנו כאן את המייל שלכם — נוסיף מיד ₪${f}, ועוד ₪${s} אחרי הרשמה קצרה באתר.`,
+  ru: (f, s) => `Привет! Спасибо, что подписались на AVA 🤍 Дарим ₪${f + s} на первую фотосессию. Напишите здесь свою почту — сразу начислим ₪${f}, и ещё ₪${s} после короткой регистрации на сайте.`,
+};
+// B3: через MC_B3_HOURS после email, если человек ещё не участник сайта (проверка Wix Members; проверить нельзя — не шлём)
+const B3 = {
+  he: (s, link) => `ה-₪${s} הנוספים עדיין מחכים לכם 🙂 הרשמה של דקה באתר עם אותו מייל 👇 ${link}`,
+  en: (s, link) => `Your extra ₪${s} is still waiting 🙂 A one-minute sign-up on our site with the same email 👇 ${link}`,
+  ru: (s, link) => `Ещё ₪${s} ждут вас 🙂 Регистрация на сайте за минуту с той же почтой 👇 ${link}`,
 };
 const WELCOME_OTHER_LINE = 'Prefer English or Russian? Just reply in your language 🙂';
 
@@ -72,7 +79,7 @@ const T = {
 const DAY = 24 * 3600e3;
 const DESCR = { follow: 'Instagram follow bonus', story: 'Instagram story mention' };
 
-function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId }) {
+function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, onFollowAwarded = null }) {
   const C = cfg.MC.coins;
   const iso = (t = now()) => new Date(t).toISOString();
   const on = () => C.mode === 'on';
@@ -146,6 +153,12 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId }) {
       await loyalty.earn(acc.id, r.amount, DESCR[r.kind], r.idem);
       q.coinsSet.run('ok', null, c.id, acc.id, iso(), r.rowId);
       r.done = true;
+    }
+    // B2: метка Wix «Source: Instagram follow» (по ней — email-серия Wix). Ошибка метки начисление не ломает.
+    if (f && C.followLabel && loyalty.labelContact) {
+      try { await loyalty.labelContact(c.id, C.followLabel); log('info', `ManyChat follow: метка Wix «${C.followLabel}»`, { phone: key }); } catch (e) {
+        log('warn', `ManyChat follow: метка Wix «${C.followLabel}» не поставлена: ${e.message}`, { phone: key });
+      }
     }
     return { contact: c, account: acc, awarded: todo, wixRefused, checkFailed };
   }
@@ -230,7 +243,10 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId }) {
           await tg(`⚠️ <b>${esc(DESCR.follow)} NOT awarded</b> (${res.checkFailed.row.amount} coins) — could not read Wix Loyalty history. <b>Award manually after check</b> (Wix → Loyalty → this contact: no earlier social follow bonus)\n${who(meta, key)}\nEmail: <code>${esc(email)}</code>\n${esc(String(res.checkFailed.error.message).slice(0, 200))}`);
         }
         const followGot = got.some((r) => r.kind === 'follow');
-        if (followGot) await reply(key, T.awarded[lang](sum, C.signupAmount, signupLink(lang)), 'bonus awarded');
+        if (followGot) {
+          await reply(key, T.awarded[lang](sum, C.signupAmount, signupLink(lang)), 'bonus awarded');
+          if (onFollowAwarded) { try { onFollowAwarded(key, email, lang); } catch (e) { log('warn', `B3: не поставлено: ${e.message}`, { phone: key }); } }
+        }
         else if (got.length) await reply(key, T.storyAwarded[lang](sum), 'bonus awarded');
         if (res.wixRefused) await reply(key, T.followAlready[lang](rewardsLink(lang)), 'follow bonus already in Wix');
         else if (res.checkFailed) await reply(key, T.later[lang](), 'bonus delayed (check failed)');
@@ -286,7 +302,7 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId }) {
     }
   }
 
-  return { welcome, onFollow, onInbound, onStory, extractEmail, textLang };
+  return { welcome, onFollow, onInbound, onStory, extractEmail, textLang, signupLink };
 }
 
-module.exports = { createMcCoins, extractEmail, textLang, scriptLang, WELCOME, WELCOME_OTHER_LINE, T };
+module.exports = { createMcCoins, extractEmail, textLang, scriptLang, WELCOME, WELCOME_OTHER_LINE, T, B3 };

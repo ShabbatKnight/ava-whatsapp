@@ -57,6 +57,13 @@ function wixApi() {
     }
     const m = u.pathname.match(/^\/loyalty-accounts\/v1\/accounts\/([^/]+)\/earn-points$/);
     if (m) { W.earned.push({ account: m[1], ...body }); return json({ account: { id: m[1] } }); }
+    if (u.pathname === '/contacts/v4/labels' && o.method === 'POST') { W.labelDefs = (W.labelDefs || 0) + 1; return json({ label: { key: 'custom.source-instagram-follow', displayName: body.displayName }, newLabel: W.labelDefs === 1 }); }
+    const lm = u.pathname.match(/^\/contacts\/v4\/contacts\/([^/]+)\/labels$/);
+    if (lm) { (W.labeled = W.labeled || []).push({ contact: lm[1], keys: body.labelKeys }); return json({ contact: { id: lm[1] } }); }
+    if (u.pathname === '/members/v1/members/query') {
+      const e = body.query.filter.loginEmail; W.memberQueries = (W.memberQueries || 0) + 1;
+      return json({ members: (W.members || []).includes(e) ? [{ id: 'm1', loginEmail: e }] : [] });
+    }
     return json({ message: `unexpected ${u.pathname}` }, 404);
   };
   return W;
@@ -107,10 +114,12 @@ test('config: MC_COINS по умолчанию off, суммы по умолча
 test('приветствие: иврит по имени → HE; кириллица → RU; латиница → HE + строка на английском', () => {
   const s = setup();
   const he = s.service.handleMcFollow(p({ id: '1', first_name: 'דנה', last_name: '', ig_username: 'dana' }));
-  assert.equal(he.lang, 'he'); assert.match(he.welcome, /^היי! תודה על המעקב אחרי AVA :\) נשמח לתת לכם ₪5 ראשונים/); assert.match(he.welcome, /₪20.*₪25/);
+  assert.equal(he.lang, 'he');
+  // B1 (спецификация 2.12): ₪25 = 5 сразу + 20 за регистрацию, дословно
+  assert.equal(he.welcome, 'היי! תודה על המעקב אחרי AVA 🤍 יש לכם ₪25 מתנה לסשן הצילום הראשון. כתבו לנו כאן את המייל שלכם — נוסיף מיד ₪5, ועוד ₪20 אחרי הרשמה קצרה באתר.');
   assert.doesNotMatch(he.welcome, /Prefer English/);
   const ru = s.service.handleMcFollow(p({ id: '2', first_name: 'Аня', ig_username: 'anya' }));
-  assert.equal(ru.lang, 'ru'); assert.match(ru.welcome, /^Привет! Спасибо, что подписались на AVA :\) Хотим подарить вам первые ₪5 на фотосессию\..*На какую почту добавить подарок\?$/s);
+  assert.equal(ru.lang, 'ru'); assert.equal(ru.welcome, 'Привет! Спасибо, что подписались на AVA 🤍 Дарим ₪25 на первую фотосессию. Напишите здесь свою почту — сразу начислим ₪5, и ещё ₪20 после короткой регистрации на сайте.');
   const other = s.service.handleMcFollow(p({ id: '3', first_name: 'John', last_name: 'Smith', ig_username: 'john_s' }));
   assert.equal(other.lang, 'he'); assert.match(other.welcome, /^היי!/); assert.ok(other.welcome.endsWith(WELCOME_OTHER_LINE));
   assert.equal(s.M.calls.length, 0, 'приветствие отправляет ManyChat, не сервер');
@@ -144,7 +153,9 @@ test('подписка → email: новый контакт Wix, новый сч
   assert.equal(r.status, 'coins');
   // пути Wix — как в share.js; secondary-id не используется
   const paths = s.W.calls.map((c) => `${c.method} ${c.path.split('?')[0]}`);
-  assert.deepEqual(paths, ['POST /contacts/v4/contacts/query', 'POST /contacts/v4/contacts', 'GET /loyalty-accounts/v1/accounts/fetch-by', 'POST /loyalty-accounts/v1/accounts', `POST /loyalty-accounts/v1/accounts/${s.W.earned[0].account}/earn-points`]);
+  assert.deepEqual(paths, ['POST /contacts/v4/contacts/query', 'POST /contacts/v4/contacts', 'GET /loyalty-accounts/v1/accounts/fetch-by', 'POST /loyalty-accounts/v1/accounts', `POST /loyalty-accounts/v1/accounts/${s.W.earned[0].account}/earn-points`,
+    // B2 (0.8.0): метка «Source: Instagram follow» — Find or Create Label + Label Contact
+    'POST /contacts/v4/labels', `POST /contacts/v4/contacts/${s.W.calls[1] && s.W.contacts.get('anya@mail.com')}/labels`]);
   assert.ok(!s.W.calls.some((c) => c.path.includes('secondary-id')));
   assert.equal(s.W.calls[1].body.info.name.first, 'Аня');
   assert.equal(s.W.calls[0].headers.Authorization, 'wix-key');

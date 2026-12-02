@@ -86,6 +86,29 @@ function loadConfig(env = process.env) {
         signupPath: env.MC_SIGNUP_PATH || '/account/my-account',
         rewardsPath: env.MC_REWARDS_PATH || '/account/my-rewards',
         appId: env.MC_LOYALTY_APP_ID || '553c79f3-5625-4f38-b14b-ef7c0d1e87df', // как в галереях («начислено вручную»)
+        followLabel: env.MC_FOLLOW_LABEL || 'Source: Instagram follow', // метка контакта Wix при B2 (Find or Create Label)
+        b3Hours: Number(env.MC_B3_HOURS || 20),            // B3 «ещё ₪20 ждут» — через N ч после email (по правилам времени A3/A4)
+      },
+      // Воронка A «гость Spot через Instagram» (спецификация 2.12.2026): /mc/spot/scan, /mc/spot/click, /mc/spot/registered.
+      // off (по умолчанию) — входы отвечают 200 и ничего не делают; dry — всё считается и пишется в журнал, но не отправляется; on — работает.
+      spot: {
+        mode: (() => { const v = String(env.MC_SPOT || 'off').toLowerCase(); return ['off', 'dry', 'on'].includes(v) ? v : 'off'; })(),
+        url: String(env.SPOT_URL || '').replace(/\/$/, ''),          // ava-spot-server: GET /api/spot/mc-status (Bearer WA_INTERNAL_TOKEN)
+        signCode: env.MC_SPOT_SIGN_CODE || 'ICSV2HTT',             // кнопка A1n/A2n → https://spot.anivea.com/s/<код>?mc=…&src=ig
+        signBase: String(env.MC_SPOT_SIGN_BASE || 'https://spot.anivea.com').replace(/\/$/, ''),
+        a1nMin: Number(env.MC_SPOT_A1N_MIN || 15),                 // A1n: T_scan + 15 мин
+        a2nMin: Number(env.MC_SPOT_A2N_MIN || 30),                 // A2n: T_click + 30 мин
+        a3Hours: Number(env.MC_SPOT_A3_HOURS || 4),                // A3: T_reg + 4 ч
+        a3MinHours: Number(env.MC_SPOT_A3_MIN_HOURS || 1),         // A3 не раньше T_reg + 1 ч
+        a4Hours: Number(env.MC_SPOT_A4_HOURS || 21),               // A4: T_last + 21 ч
+        gapHours: Number(env.MC_SPOT_GAP_HOURS || 3),              // A4 ≥ A3 + 3 ч
+        marginMin: Number(env.MC_SPOT_WINDOW_MARGIN_MIN || 30),    // окно = T_last + 24 ч − 30 мин
+        hours: env.MC_SPOT_HOURS || '10:00-20:00',                 // A3, A4, B3
+        visitHours: env.MC_SPOT_VISIT_HOURS || '09:00-22:00',      // A1n, A2n
+        e1A3: env.MC_SPOT_E1_A3 || '12:00',                        // в день e1 A3 не раньше
+        e1A4: env.MC_SPOT_E1_A4 || '14:00',                        // в день e1 A4 не раньше
+        igDays: Number(env.MC_SPOT_IG_DAYS || 7),                  // spot_ig: подавление приветствия /mc/follow
+        statusRetryMin: Number(env.MC_SPOT_STATUS_RETRY_MIN || 10), // mc-status не ответил — повтор через N мин (пока открыто окно)
       },
     },
 

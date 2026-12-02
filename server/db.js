@@ -72,6 +72,21 @@ CREATE TABLE IF NOT EXISTS learned_rules (
   revoked_at TEXT
 );
 CREATE INDEX IF NOT EXISTS learned_rules_status ON learned_rules(status, id);
+-- воронка A (0.8.0): гость Spot через Instagram. Один ряд на контакт ManyChat (subscriber id).
+CREATE TABLE IF NOT EXISTS mc_spot (
+  mc TEXT PRIMARY KEY, scan_at TEXT, click_at TEXT, last_at TEXT, reg_at TEXT,
+  event_id TEXT, name TEXT, lang TEXT, gallery_url TEXT, gift_url TEXT, closes_at TEXT, email_opt_out INTEGER DEFAULT 0,
+  stopped_at TEXT, stop_reason TEXT, replied_a4_at TEXT, updated_at TEXT NOT NULL
+);
+-- серверные сообщения воронок A (A1n, A2n, A3, A4) и B (B3). key UNIQUE (spot:<mc>:<step> / follow:<mc>:B3) — раз на гостя;
+-- status: scheduled | sending | sent | dry | skipped | cancelled | failed. sending ставится ДО отправки.
+CREATE TABLE IF NOT EXISTS mc_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE NOT NULL, mc TEXT NOT NULL, step TEXT NOT NULL,
+  status TEXT NOT NULL, send_at TEXT, desired_at TEXT, reason TEXT, meta TEXT, variant TEXT,
+  sent_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mc_jobs_due ON mc_jobs(status, send_at);
+CREATE INDEX IF NOT EXISTS mc_jobs_mc ON mc_jobs(mc);
 CREATE TABLE IF NOT EXISTS links (
   code TEXT PRIMARY KEY, booking_id TEXT NOT NULL, lang TEXT NOT NULL, created_at TEXT NOT NULL,
   clicks INTEGER DEFAULT 0, last_click_at TEXT, last_target TEXT
@@ -147,6 +162,33 @@ CREATE TABLE IF NOT EXISTS links (
     rulesAll: db.prepare('SELECT * FROM learned_rules ORDER BY id DESC LIMIT ?'),
     ruleRevoke: db.prepare("UPDATE learned_rules SET status='revoked', revoked_at=? WHERE id=? AND status='active'"),
     ruleByDraft: db.prepare('SELECT * FROM learned_rules WHERE draft_id=?'),
+    spotGet: db.prepare('SELECT * FROM mc_spot WHERE mc=?'),
+    spotScan: db.prepare(`INSERT INTO mc_spot (mc,scan_at,last_at,updated_at) VALUES (@mc,@at,@at,@at)
+      ON CONFLICT(mc) DO UPDATE SET scan_at=@at, last_at=@at, updated_at=@at`),
+    spotClick: db.prepare(`INSERT INTO mc_spot (mc,click_at,last_at,updated_at) VALUES (@mc,@at,@at,@at)
+      ON CONFLICT(mc) DO UPDATE SET click_at=COALESCE(click_at,@at), last_at=@at, updated_at=@at`),
+    spotLast: db.prepare('UPDATE mc_spot SET last_at=?, updated_at=? WHERE mc=?'),
+    spotReg: db.prepare(`INSERT INTO mc_spot (mc,reg_at,event_id,name,lang,gallery_url,gift_url,closes_at,email_opt_out,updated_at)
+      VALUES (@mc,@reg_at,@event_id,@name,@lang,@gallery_url,@gift_url,@closes_at,@opt,@now)
+      ON CONFLICT(mc) DO UPDATE SET reg_at=COALESCE(reg_at,@reg_at), event_id=@event_id, name=COALESCE(@name,name), lang=@lang,
+        gallery_url=COALESCE(@gallery_url,gallery_url), gift_url=COALESCE(@gift_url,gift_url), closes_at=COALESCE(@closes_at,closes_at),
+        email_opt_out=@opt, updated_at=@now`),
+    spotStop: db.prepare('UPDATE mc_spot SET stopped_at=COALESCE(stopped_at,?), stop_reason=COALESCE(stop_reason,?), updated_at=? WHERE mc=?'),
+    spotReplied: db.prepare('UPDATE mc_spot SET replied_a4_at=?, updated_at=? WHERE mc=? AND replied_a4_at IS NULL'),
+    spotCounts: db.prepare(`SELECT COUNT(scan_at) scans, COUNT(click_at) clicks, COUNT(reg_at) registered, COUNT(replied_a4_at) repliedA4,
+      COUNT(stopped_at) stopped FROM mc_spot WHERE updated_at>=?`),
+    jobAdd: db.prepare(`INSERT OR IGNORE INTO mc_jobs (key,mc,step,status,send_at,desired_at,reason,meta,created_at,updated_at)
+      VALUES (@key,@mc,@step,@status,@send_at,@desired_at,@reason,@meta,@now,@now)`),
+    jobGet: db.prepare('SELECT * FROM mc_jobs WHERE key=?'),
+    jobById: db.prepare('SELECT * FROM mc_jobs WHERE id=?'),
+    jobsDue: db.prepare("SELECT * FROM mc_jobs WHERE status='scheduled' AND send_at<=? ORDER BY send_at LIMIT 50"),
+    jobPlan: db.prepare("UPDATE mc_jobs SET status=?, send_at=?, desired_at=?, reason=?, updated_at=? WHERE id=? AND status IN ('scheduled','skipped')"),
+    jobClaim: db.prepare("UPDATE mc_jobs SET status='sending', updated_at=? WHERE id=? AND status='scheduled' AND send_at<=?"),
+    jobDone: db.prepare('UPDATE mc_jobs SET status=?, reason=?, variant=COALESCE(?,variant), sent_at=COALESCE(?,sent_at), updated_at=? WHERE id=?'),
+    jobRetry: db.prepare("UPDATE mc_jobs SET status='scheduled', send_at=?, reason=?, updated_at=? WHERE id=? AND status='sending'"),
+    jobCancel: db.prepare("UPDATE mc_jobs SET status='cancelled', reason=?, updated_at=? WHERE key=? AND status IN ('scheduled','skipped')"),
+    jobCounts: db.prepare('SELECT step, status, COUNT(*) n FROM mc_jobs WHERE created_at>=? GROUP BY step, status'),
+    jobsStuck: db.prepare("SELECT * FROM mc_jobs WHERE status='sending' AND updated_at<?"),
     linkAdd: db.prepare('INSERT OR IGNORE INTO links (code,booking_id,lang,created_at) VALUES (?,?,?,?)'),
     linkGet: db.prepare('SELECT * FROM links WHERE code=?'),
     linkClick: db.prepare('UPDATE links SET clicks=clicks+1, last_click_at=?, last_target=? WHERE code=?'),
