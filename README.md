@@ -37,6 +37,8 @@ WhatsApp для клиентов студии AVA. Email остаётся осн
 | `GET` или `POST /wa/wix?k=<WA_WIX_SECRET>&kind=reminder\|confirm&bookingId=<id>` | секрет в URL | шаг автоматизации Wix. `bookingId` берётся из query или из любого места тела (`bookingId`, `booking.id`). Сервер **сам** перечитывает бронь и контакт через Wix API, поэтому подделанное тело ничего не даёт. Всегда отвечает 200, чтобы Wix не повторял запрос (кроме ответа 403 на неверный секрет) |
 | `POST /wa/webhook` | подпись Telnyx (Ed25519) | входящие (`message.received`), статусы (`message.sent`, `message.read`, `message.finalized`), ответы Влада из приложения (`message.echo`), `whatsapp.account.update` |
 | `POST /mc/inbound` | заголовок `X-AVA-Key: <MC_SECRET>` (или `Authorization: Bearer …`) | ManyChat (Instagram Direct / Messenger): External Request из Default Reply. Тело — см. «ManyChat». Отвечает сразу `200 {}` (без контента), ответ ИИ уходит позже через ManyChat API |
+| `POST /mc/follow` | `X-AVA-Key: <MC_SECRET>` | ManyChat «Say hi to new followers»: External Request до приветствия. Ответ `200 {"welcome": "<текст>", "lang": "he\|ru"}` (Response mapping → поле `ava_welcome`). Wix не вызывается, отвечает мгновенно. Контакт помечается «ждём email за подписку». См. «Бонусы Instagram» |
+| `POST /mc/story` | `X-AVA-Key: <MC_SECRET>` | ManyChat триггер Story Mention. Сразу `200 {}`; начисление или вопрос про почту уходит через ManyChat API |
 | `GET /admin?k=<WA_ADMIN_KEY>` | ключ | режим, счётчики за 7 дней, последние 200 отправок и событий, стоп-лист, входящие, снятие стопа |
 | `POST /admin/reconcile?k=…` | ключ | запустить сверку вручную |
 
@@ -82,6 +84,13 @@ WhatsApp для клиентов студии AVA. Email остаётся осн
 | `MC_HANDOFF_TAG` | нет | имя тега ManyChat, который сервер ставит контакту при передаче Владу (напр. `Нужен Влад`; тег должен уже существовать в ManyChat). Пусто — тег не ставится |
 | `MC_HANDOFF_SILENCE` | нет | `off` — после передачи Владу бот НЕ замолкает в этом чате (по умолчанию молчит `WA_HUMAN_SILENCE_HOURS`) |
 | `MC_DUP_SEC` | нет | тот же текст от того же контакта за N секунд считается повтором и не обрабатывается, по умолчанию 600 |
+| `MC_COINS` | нет | бонусы Instagram: `on` — начислять AVA Coins (Wix Loyalty); `off` (по умолчанию) — ничего не начисляется, Владу в Telegram «NOT awarded — award manually». Приветствие `/mc/follow` отдаётся в обоих режимах |
+| `MC_FOLLOW_COINS` / `MC_STORY_COINS` | нет | коинов за подписку / за отметку в сторис, по умолчанию 5 / 5 (CoinRules `social`) |
+| `MC_SIGNUP_COINS` | нет | число в тексте «ещё ₪20 за регистрацию», по умолчанию 20 (CoinRules `signup`); сам сервер его не начисляет |
+| `MC_STORY_DAYS` | нет | сторис: не чаще раза в N дней на Instagram-аккаунт и на email, по умолчанию 30 |
+| `MC_PENDING_DAYS` | нет | сколько дней ждать email после приветствия / сторис, по умолчанию 14 |
+| `MC_SIGNUP_PATH` / `MC_REWARDS_PATH` | нет | страницы сайта для ссылок в ответах (+ `/he`, `/ru` по языку): по умолчанию `/account/my-account` и `/account/my-rewards` |
+| `MC_LOYALTY_APP_ID` | нет | `appId` в earn-points, по умолчанию как в галереях (`553c79f3-…`, «начислено вручную») |
 
 ## Шаблоны: подача в Telnyx (категория UTILITY)
 
@@ -240,6 +249,41 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 7. Сообщить Штабу «настроено» — Штаб проверит `/admin` (строка ManyChat, входящие `mc:…`), прогонит `/admin/eval?k=…&only=mc`, Влад пишет тестовое сообщение в директ со своего аккаунта → черновик в Telegram. Через 1–2 недели `draft` без правок ≥ 90 % → `MC_AI=auto`.
 
 Экстренная остановка: `MC_AI=off` (входящие продолжают сохраняться) или выключить Default Reply в ManyChat.
+
+## Бонусы Instagram: подписка и отметка в сторис (0.7.0)
+
+Решения Влада 2.12.2026. Код — `server/mcCoins.js` (логика и тексты), `server/loyalty.js` (Wix), таблица `mc_coins`.
+
+**Подписка.** ManyChat «Say hi to new followers» → External Request `POST /mc/follow` (тело — Full Contact Data) → сервер отвечает `{"welcome": "...", "lang": "..."}` и помечает контакт `mc:<id>` «ждём email» (kv `mcpend:`) → ManyChat отправляет `{{ava_welcome}}`. Язык приветствия — только по буквам имени и ника: иврит → HE, кириллица → RU, иначе HE + строка «Prefer English or Russian? Just reply in your language 🙂». Тексты Влада от 10.11, суммы из `MC_FOLLOW_COINS` и `MC_SIGNUP_COINS`. TODO: язык по постам профиля (Instagram Business Discovery API) — не сейчас.
+
+**Email.** Клиент отвечает в директ → Default Reply → `/mc/inbound` (как обычно). Если контакт ждёт подарок и в тексте есть email: контакт Wix по email (`POST /contacts/v4/contacts/query`, нет — создаётся с именем из Instagram) → счёт Loyalty (`GET /loyalty-accounts/v1/accounts/fetch-by?contactId=`, 404 → `POST /loyalty-accounts/v1/accounts`) → `POST …/accounts/{id}/earn-points` (`description` «Instagram follow bonus», `idempotencyKey` = GUID от `<mc id>follow`). Ответ клиенту сразу через ManyChat API (не черновик, ИИ это сообщение не видит), подпись «AVA»: «Начислили 5 AVA Coins! Зарегистрируйтесь на сайте с этой почтой — и получите ещё ₪20: <ссылка>». Язык ответа: буквы текста клиента (кроме email; латиница → EN) → язык приветствия → имя → `language` профиля → иврит. Если кроме email в сообщении есть вопрос («?» или 6+ слов) — ИИ ответит и на него. Нет email — обычный ИИ, ожидание остаётся (14 дней).
+
+**Ограничения.** За подписку — один раз на Instagram-аккаунт и один раз на email (частичные уникальные индексы в `mc_coins`). Email уже получал → «Подарок на эту почту уже был начислен раньше…» + ссылка на кабинет, дальше обычный поток. Сторис — не чаще раза в 30 дней на аккаунт и на email.
+
+**Сторис.** Триггер Story Mention → `POST /mc/story` → email уже известен (из прошлого бонуса, kv `mcemail:`) → +5 «Instagram story mention» и «спасибо»; лимит 30 дней → только «спасибо»; email неизвестен → «спасибо + на какую почту добавить 5 AVA Coins?» и ожидание email (kind story). Подписка и сторис до email — одно сообщение с почтой даёт оба начисления.
+
+**Telegram (EN).** Каждое начисление (🪙), отказ (⛔), выключенный `MC_COINS` (⏸) и ошибка Wix (⚠️ «award manually», клиенту — «подарок добавим в ближайшее время»).
+
+**Ключ Wix.** Тот же `WIX_API_KEY`; нужны права Contacts (чтение и создание) и Loyalty (чтение счёта, создание, начисление). Если ключ без Loyalty — первое начисление даст ⚠️ 403.
+
+### Настройка ManyChat для бонусов (делает Влад)
+
+Перед началом: `MC_COINS` в Railway оставить `off` до проверки (приветствие работает и так), Default Reply уже настроен (раздел выше).
+
+**А. Поле.** Settings → Fields → User Fields → New: имя `ava_welcome`, тип Text.
+
+**Б. «Say hi to new followers» → Flow Builder.** Automations → «Say hi to new followers» (сейчас остановлена) → ⋯ → Switch to Flow Builder. По документации ManyChat Follow to DM настраивается как Quick Automation (задержка, Opening DM с кнопкой, follow-up); про действия до первого сообщения документация молчит — проверить в редакторе:
+
+- *Схема 1 (основная, если редактор даёт поставить Actions перед Opening DM).* Стартовый шаг → блок **Actions → External Request**: POST `https://ava-whatsapp-production.up.railway.app/mc/follow`; Headers `X-AVA-Key` = `MC_SECRET`; Body — **Full Contact Data**; вкладка **Response mapping**: JSONPath `$.welcome` → поле `ava_welcome`. Затем **Condition**: `ava_welcome` is not empty → Opening DM с текстом `{{ava_welcome}}` (кнопку, если ManyChat требует, — «🎁» или «Hi»); ветка «иначе» → Opening DM со статичным текстом HE (текст ниже). Test Request на своём контакте → 200 и текст в поле.
+- *Схема 2 (если перед Opening DM действий поставить нельзя или `{{ava_welcome}}` в нём не подставляется).* Opening DM — статичный текст HE + строка на английском (ниже). Сразу **после** сообщения — блок Actions → External Request на `/mc/follow` (те же Headers и Body, Response mapping пустой): сервер пометит «ждём email». Русскоязычные получат иврит; ответ на почту придёт уже на их языке.
+
+Статичный текст (HE + строка): «היי! תודה על המעקב אחרי AVA :) נשמח לתת לכם ₪5 ראשונים לצילומים. נוסיף אותם כנקודות באתר, ואחרי ההרשמה תקבלו עוד ₪20. בסך הכול תהיה לכם הנחה של ₪25 על סשן צילום. לאיזו כתובת מייל להוסיף את המתנה?» + пустая строка + «Prefer English or Russian? Just reply in your language 🙂».
+
+Важно: Meta позволяет одно сообщение новому подписчику (раз в неделю на человека, только тем, кто ещё не писал в директ); старые кнопки FAQ / Portfolio / Receive AVA Coins убрать — почту клиент пишет текстом, его ответ ловит Default Reply. Если ManyChat не даёт убрать кнопку — оставить одну безобидную («🎁»), после нажатия — сообщение «Напишите почту ответом».
+
+**В. Story Mention.** Automations → «Story Mention Coins» (остановлена) → Flow Builder: триггер Instagram **Story Mention** → блок Actions → External Request: POST `https://ava-whatsapp-production.up.railway.app/mc/story`, Headers `X-AVA-Key`, Body — Full Contact Data, Response mapping пустой. Старые сообщения и сбор email из этой автоматизации **удалить из флоу** (иначе два ответа): ответ шлёт сервер. Если ManyChat требует хотя бы одно сообщение — поставить его в ветку, которая не выполняется, или оставить пустой флоу только с Actions.
+
+**Г. Проверка (по «да» Влада).** `MC_COINS=off`: подписаться тестовым аккаунтом → приветствие → ответить почтой → в Telegram «⏸ NOT awarded». Затем `MC_COINS=on` → повтор с другим тестовым аккаунтом → 🪙 в Telegram, +5 в Wix Loyalty у контакта, ответ в директе.
 
 ## Смена провайдера
 

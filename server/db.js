@@ -56,6 +56,15 @@ CREATE TABLE IF NOT EXISTS drafts (
 CREATE TABLE IF NOT EXISTS webhook_seen (id TEXT PRIMARY KEY, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 -- коды кнопки «выбрать новое время» (confirm): /b/<code> → бронь; сама ссылка Wix строится в момент нажатия
+-- бонусы Instagram (ManyChat): подписка — раз на аккаунт и раз на email; сторис — раз в MC_STORY_DAYS
+CREATE TABLE IF NOT EXISTS mc_coins (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, mc_key TEXT NOT NULL, email TEXT, kind TEXT NOT NULL, -- follow | story
+  amount INTEGER NOT NULL, status TEXT NOT NULL,   -- awarding | ok | failed | refused
+  idem TEXT, error TEXT, wix_contact TEXT, wix_account TEXT, updated_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mc_coins_follow_key ON mc_coins(mc_key) WHERE kind='follow' AND status IN ('ok','awarding');
+CREATE UNIQUE INDEX IF NOT EXISTS mc_coins_follow_email ON mc_coins(email) WHERE kind='follow' AND status IN ('ok','awarding');
+CREATE INDEX IF NOT EXISTS mc_coins_story ON mc_coins(kind, status, at);
 CREATE TABLE IF NOT EXISTS links (
   code TEXT PRIMARY KEY, booking_id TEXT NOT NULL, lang TEXT NOT NULL, created_at TEXT NOT NULL,
   clicks INTEGER DEFAULT 0, last_click_at TEXT, last_target TEXT
@@ -117,6 +126,13 @@ CREATE TABLE IF NOT EXISTS links (
     kvGet: db.prepare('SELECT v FROM kv WHERE k=?'),
     kvSet: db.prepare('INSERT OR REPLACE INTO kv (k,v) VALUES (?,?)'),
 
+    coinsAdd: db.prepare('INSERT INTO mc_coins (at,mc_key,email,kind,amount,status,idem) VALUES (?,?,?,?,?,?,?)'),
+    coinsSet: db.prepare('UPDATE mc_coins SET status=?, error=?, wix_contact=COALESCE(?,wix_contact), wix_account=COALESCE(?,wix_account), updated_at=? WHERE id=?'),
+    coinsFollowByKey: db.prepare("SELECT * FROM mc_coins WHERE kind='follow' AND status IN ('ok','awarding') AND mc_key=? LIMIT 1"),
+    coinsFollowByEmail: db.prepare("SELECT * FROM mc_coins WHERE kind='follow' AND status IN ('ok','awarding') AND email=? LIMIT 1"),
+    coinsStoryRecentByKey: db.prepare("SELECT * FROM mc_coins WHERE kind='story' AND status IN ('ok','awarding') AND mc_key=? AND at>=? ORDER BY id DESC LIMIT 1"),
+    coinsStoryRecentByEmail: db.prepare("SELECT * FROM mc_coins WHERE kind='story' AND status IN ('ok','awarding') AND email=? AND at>=? ORDER BY id DESC LIMIT 1"),
+    coinsRecent: db.prepare('SELECT * FROM mc_coins ORDER BY id DESC LIMIT ?'),
     switchTemplate: db.prepare('UPDATE sends SET template=?, button=?, error=?, updated_at=? WHERE id=?'),
     linkAdd: db.prepare('INSERT OR IGNORE INTO links (code,booking_id,lang,created_at) VALUES (?,?,?,?)'),
     linkGet: db.prepare('SELECT * FROM links WHERE code=?'),

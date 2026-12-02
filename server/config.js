@@ -70,6 +70,20 @@ function loadConfig(env = process.env) {
       handoffTag: env.MC_HANDOFF_TAG || '',            // напр. «Нужен Влад»: при передаче ставим тег в ManyChat (тег должен существовать)
       handoffSilence: String(env.MC_HANDOFF_SILENCE || 'on') !== 'off', // после передачи бот молчит HUMAN_SILENCE_HOURS
       dupSec: Number(env.MC_DUP_SEC || 600),           // тот же текст от того же контакта за N с — повтор (ретрай/эхо ManyChat), не отвечаем
+      // Бонусы Instagram: приветствие подписчику (/mc/follow), отметка в сторис (/mc/story), email → Wix Loyalty.
+      // MC_COINS=on — начислять; иначе (по умолчанию off) ничего не начисляется, Владу уходит «начислить вручную».
+      // Суммы — как в CoinRules (social 5, signup 20); при изменении CoinRules поменять и здесь.
+      coins: {
+        mode: String(env.MC_COINS || 'off').toLowerCase() === 'on' ? 'on' : 'off',
+        followAmount: Number(env.MC_FOLLOW_COINS || 5),
+        storyAmount: Number(env.MC_STORY_COINS || 5),
+        signupAmount: Number(env.MC_SIGNUP_COINS || 20),   // только для текста («ещё ₪20 за регистрацию»)
+        storyDays: Number(env.MC_STORY_DAYS || 30),        // сторис: не чаще раза в N дней на человека (Instagram-аккаунт и email)
+        pendingDays: Number(env.MC_PENDING_DAYS || 14),    // сколько ждать email после приветствия / сторис
+        signupPath: env.MC_SIGNUP_PATH || '/account/my-account',
+        rewardsPath: env.MC_REWARDS_PATH || '/account/my-rewards',
+        appId: env.MC_LOYALTY_APP_ID || '553c79f3-5625-4f38-b14b-ef7c0d1e87df', // как в галереях («начислено вручную»)
+      },
     },
 
     PROVIDER: env.WA_PROVIDER || 'telnyx',

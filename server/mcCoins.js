@@ -1,0 +1,248 @@
+// Бонусы Instagram через ManyChat (решения Влада 2.12.2026):
+//  • новый подписчик → приветствие (POST /mc/follow, текст на языке по имени) → ждём email (kind follow);
+//  • отметка в сторис (POST /mc/story) → email известен — 5 коинов (раз в 30 дней), нет — спросить email (kind story);
+//  • email пришёл в Direct (/mc/inbound) и контакт ждёт подарок → контакт Wix + счёт Loyalty + earn-points,
+//    ответ клиенту сразу (транзакционное, без ИИ). Каждое начисление и отказ — Владу в Telegram (EN).
+// Без MC_COINS=on ничего не начисляется (только уведомление «начислить вручную»).
+const { guidFrom } = require('./loyalty');
+const { esc } = require('./notify');
+
+const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}/i;
+const extractEmail = (text) => { const m = String(text || '').match(EMAIL_RE); return m ? m[0].toLowerCase() : null; };
+
+// язык по буквам: иврит → he, кириллица → ru; иначе null (для текста клиента — латиница → en)
+function scriptLang(s) {
+  if (/\p{Script=Hebrew}/u.test(s || '')) return 'he';
+  if (/\p{Script=Cyrillic}/u.test(s || '')) return 'ru';
+  return null;
+}
+function textLang(text) {
+  const rest = String(text || '').replace(EMAIL_RE, ' ');
+  return scriptLang(rest) || ((rest.match(/[A-Za-z]/g) || []).length >= 2 ? 'en' : null);
+}
+// осмысленный текст кроме email (чтобы решить, нужен ли ещё ответ ИИ)
+const residual = (text) => String(text || '').replace(EMAIL_RE, ' ').replace(/[^\p{L}\p{N}?]+/gu, ' ').trim();
+
+// ---------- тексты ----------
+// Приветствие: тексты Влада 10.11 (дословно, суммы подставляются из настроек). Язык не определился → иврит + строка на английском.
+const WELCOME = {
+  he: (f, s) => `היי! תודה על המעקב אחרי AVA :) נשמח לתת לכם ₪${f} ראשונים לצילומים. נוסיף אותם כנקודות באתר, ואחרי ההרשמה תקבלו עוד ₪${s}. בסך הכול תהיה לכם הנחה של ₪${f + s} על סשן צילום. לאיזו כתובת מייל להוסיף את המתנה?`,
+  ru: (f, s) => `Привет! Спасибо, что подписались на AVA :) Хотим подарить вам первые ₪${f} на фотосессию. Начислим их бонусами на сайте, а после регистрации вы получите ещё ₪${s}. Всего получится ₪${f + s} скидки на съёмку. На какую почту добавить подарок?`,
+};
+const WELCOME_OTHER_LINE = 'Prefer English or Russian? Just reply in your language 🙂';
+
+const T = {
+  awarded: {
+    he: (n, s, link) => `הוספנו לכם ${n} AVA Coins! הירשמו באתר עם המייל הזה ותקבלו עוד ₪${s}: ${link}\nAVA`,
+    en: (n, s, link) => `We've added ${n} AVA Coins! Sign up on our website with this email and get another ₪${s}: ${link}\nAVA`,
+    ru: (n, s, link) => `Начислили ${n} AVA Coins! Зарегистрируйтесь на сайте с этой почтой — и получите ещё ₪${s}: ${link}\nAVA`,
+  },
+  already: {
+    he: (link) => `המתנה על כתובת המייל הזו כבר ניתנה בעבר. את היתרה אפשר לראות באזור האישי באתר: ${link}\nAVA`,
+    en: (link) => `This email has already received the gift. You can check your balance in your account on our website: ${link}\nAVA`,
+    ru: (link) => `Подарок на эту почту уже был начислен раньше. Баланс можно посмотреть в личном кабинете на сайте: ${link}\nAVA`,
+  },
+  later: {
+    he: () => 'תודה! קיבלנו את המייל, המתנה תתווסף בקרוב.\nAVA',
+    en: () => "Thank you! We've got your email — the gift will be added shortly.\nAVA",
+    ru: () => 'Спасибо! Почту получили — подарок добавим в ближайшее время.\nAVA',
+  },
+  storyThanks: {
+    he: () => 'תודה שתייגתם את AVA בסטורי! 🤍\nAVA',
+    en: () => 'Thank you for mentioning AVA in your story! 🤍\nAVA',
+    ru: () => 'Спасибо, что отметили AVA в сторис! 🤍\nAVA',
+  },
+  storyAwarded: {
+    he: (n) => `תודה שתייגתם את AVA בסטורי! הוספנו לכם ${n} AVA Coins 🤍\nAVA`,
+    en: (n) => `Thank you for mentioning AVA in your story! We've added ${n} AVA Coins 🤍\nAVA`,
+    ru: (n) => `Спасибо, что отметили AVA в сторис! Начислили вам ${n} AVA Coins 🤍\nAVA`,
+  },
+  storyAsk: {
+    he: (n) => `תודה שתייגתם את AVA בסטורי! נשמח לתת לכם ${n} AVA Coins על כך. לאיזו כתובת מייל להוסיף אותם?`,
+    en: (n) => `Thank you for mentioning AVA in your story! We'd love to give you ${n} AVA Coins for it. Which email address should we add them to?`,
+    ru: (n) => `Спасибо, что отметили AVA в сторис! Хотим подарить вам ${n} AVA Coins. На какую почту их добавить?`,
+  },
+};
+
+const DAY = 24 * 3600e3;
+const DESCR = { follow: 'Instagram follow bonus', story: 'Instagram story mention' };
+
+function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId }) {
+  const C = cfg.MC.coins;
+  const iso = (t = now()) => new Date(t).toISOString();
+  const on = () => C.mode === 'on';
+  const langPath = (l) => (l === 'en' ? '' : `/${l}`);
+  const signupLink = (l) => `${cfg.SITE_URL}${langPath(l)}${C.signupPath}`;
+  const rewardsLink = (l) => `${cfg.SITE_URL}${langPath(l)}${C.rewardsPath}`;
+
+  const kvJson = (k) => { try { return JSON.parse((q.kvGet.get(k) || {}).v || 'null'); } catch { return null; } };
+  const getPending = (key) => {
+    const p = kvJson(`mcpend:${key}`) || {};
+    for (const k of ['follow', 'story']) if (p[k] && now() - Date.parse(p[k]) > C.pendingDays * DAY) delete p[k];
+    return p;
+  };
+  const setPending = (key, p) => q.kvSet.run(`mcpend:${key}`, JSON.stringify(p));
+  const knownEmail = (key) => (q.kvGet.get(`mcemail:${key}`) || {}).v || null;
+
+  async function tg(html) {
+    if (!notifier || !notifier.send) return;
+    try { await notifier.send(html); } catch (e) { log('warn', `Telegram: ${e.message}`); }
+  }
+  const who = (meta, key) => `${meta.igUsername ? `<b>@${esc(meta.igUsername)}</b>` : esc([meta.firstName, meta.lastName].filter(Boolean).join(' ') || 'no name')} · <code>${esc(key)}</code>`;
+
+  // ---------- приветствие нового подписчика ----------
+  // Язык — только по буквам имени и ника (решение Влада): иврит → he, кириллица → ru, иначе иврит + строка на английском.
+  function welcome(meta) {
+    const lang = scriptLang(`${meta.firstName || ''} ${meta.lastName || ''} ${meta.igUsername || ''}`);
+    const base = WELCOME[lang || 'he'](C.followAmount, C.signupAmount);
+    return { lang: lang || 'he', detected: Boolean(lang), text: lang ? base : `${base}\n\n${WELCOME_OTHER_LINE}` };
+  }
+
+  function onFollow(key, meta) {
+    const w = welcome(meta);
+    const done = q.coinsFollowByKey.get(key);
+    if (done) log('info', 'ManyChat follow: бонус за подписку этому аккаунту уже был — ждать email не будем', { phone: key });
+    else setPending(key, { ...getPending(key), follow: iso(), lang: w.detected ? w.lang : null });
+    q.msgAdd.run(key, iso(), 'out', 'mc_welcome', w.text);
+    log('info', `ManyChat follow: приветствие ${w.detected ? w.lang : 'he+en (язык не определён)'}`, { phone: key });
+    // TODO: язык по постам профиля через Instagram Business Discovery API — не сейчас (решение Влада 2.12)
+    return { welcome: w.text, lang: w.detected ? w.lang : 'he' };
+  }
+
+  // ---------- начисление ----------
+  // rows: [{ kind, amount, rowId, idem }]
+  async function award(key, meta, email, rows) {
+    const c = await loyalty.contactByEmail(email, { first: meta.firstName || meta.igUsername || '', last: meta.firstName ? meta.lastName : '' });
+    const acc = await loyalty.account(c.id);
+    for (const r of rows) {
+      await loyalty.earn(acc.id, r.amount, DESCR[r.kind], r.idem);
+      q.coinsSet.run('ok', null, c.id, acc.id, iso(), r.rowId);
+    }
+    return { contact: c, account: acc };
+  }
+
+  function reserve(key, email, kind, amount, idem) {
+    try {
+      return q.coinsAdd.run(iso(), key, email, kind, amount, 'awarding', idem).lastInsertRowid;
+    } catch (e) {
+      if (/UNIQUE/.test(e.message)) return null; // параллельный запрос уже начисляет
+      throw e;
+    }
+  }
+
+  function storyBlocked(key, email) {
+    const since = iso(now() - C.storyDays * DAY);
+    return q.coinsStoryRecentByKey.get(key, since) || (email ? q.coinsStoryRecentByEmail.get(email, since) : null);
+  }
+
+  // ---------- email в Direct ----------
+  // null — не наше сообщение (нет ожидания или нет email): обычный ИИ.
+  // { toAi, done: Promise } — обработано; toAi=true — в тексте есть ещё вопрос, ИИ тоже ответит.
+  function onInbound(key, text, meta) {
+    const pending = getPending(key);
+    const kinds = ['follow', 'story'].filter((k) => pending[k]);
+    if (!kinds.length) return null;
+    const email = extractEmail(text);
+    if (!email) return null;
+    const lang = textLang(text) || pending.lang || scriptLang(`${meta.firstName || ''} ${meta.lastName || ''}`) || ({ he: 'he', iw: 'he', ru: 'ru', en: 'en' }[String(meta.language || '').toLowerCase().slice(0, 2)]) || 'he';
+    // кроме почты есть вопрос («?» или 6+ слов) — ИИ ответит и на него; «вот моя почта» / «my email is» — нет
+    const rest = residual(text);
+    const extra = rest.includes('?') || rest.split(/\s+/).filter(Boolean).length >= 6;
+    setPending(key, {});
+    q.kvSet.run(`mcemail:${key}`, email);
+
+    if (!on()) {
+      log('info', `ManyChat: email для бонуса (${kinds.join('+')}) получен, MC_COINS=off — не начислено`, { phone: key });
+      return { toAi: true, done: tg(`⏸ <b>Instagram bonus NOT awarded</b> (MC_COINS=off) — ${kinds.map((k) => DESCR[k]).join(' + ')}\n${who(meta, key)}\nEmail: <code>${esc(email)}</code>\nAward manually in Wix Loyalty if needed.`) };
+    }
+
+    const rows = []; const refused = [];
+    for (const kind of kinds) {
+      if (kind === 'follow') {
+        const byKey = q.coinsFollowByKey.get(key);
+        const byEmail = q.coinsFollowByEmail.get(email);
+        if (byKey || byEmail) { refused.push({ kind, why: byKey ? 'this Instagram account already got it' : `email already got it (${byEmail.mc_key}, ${String(byEmail.at).slice(0, 10)})` }); continue; }
+        const idem = guidFrom(`${mcId(key)}follow`);
+        const rowId = reserve(key, email, kind, C.followAmount, idem);
+        if (rowId) rows.push({ kind, amount: C.followAmount, rowId, idem }); else refused.push({ kind, why: 'already in progress' });
+      } else {
+        const b = storyBlocked(key, email);
+        if (b) { refused.push({ kind, why: `last story bonus ${String(b.at).slice(0, 10)} (limit 1 per ${C.storyDays} days)` }); continue; }
+        const idem = guidFrom(`${mcId(key)}story${String(pending.story).slice(0, 10)}`);
+        const rowId = reserve(key, email, kind, C.storyAmount, idem);
+        if (rowId) rows.push({ kind, amount: C.storyAmount, rowId, idem }); else refused.push({ kind, why: 'already in progress' });
+      }
+    }
+    for (const r of refused) {
+      q.coinsAdd.run(iso(), key, email, r.kind, 0, 'refused', null);
+      log('info', `ManyChat бонус ${r.kind}: отказ — ${r.why}`, { phone: key });
+    }
+
+    const done = (async () => {
+      for (const r of refused) await tg(`⛔ <b>${esc(DESCR[r.kind])} refused</b> — ${esc(r.why)}\n${who(meta, key)}\nEmail: <code>${esc(email)}</code>`);
+      if (!rows.length) {
+        // всё отказано: вежливо сказать про подарок на эту почту (если это follow), дальше — обычный поток
+        if (refused.some((r) => r.kind === 'follow' && r.why !== 'already in progress')) await reply(key, T.already[lang](rewardsLink(lang)), 'bonus already received');
+        return;
+      }
+      const total = rows.reduce((s, r) => s + r.amount, 0);
+      try {
+        const res = await award(key, meta, email, rows);
+        log('info', `ManyChat бонус: начислено ${total} (${rows.map((r) => r.kind).join('+')})`, { phone: key });
+        for (const r of rows) await tg(`🪙 <b>${esc(DESCR[r.kind])}</b>: +${r.amount} AVA Coins\n${who(meta, key)}\nEmail: <code>${esc(email)}</code> · Wix contact ${res.contact.created ? 'created' : 'found'}, loyalty account ${res.account.created ? 'created' : 'found'}`);
+        const onlyStory = rows.every((r) => r.kind === 'story');
+        await reply(key, onlyStory ? T.storyAwarded[lang](total) : T.awarded[lang](total, C.signupAmount, signupLink(lang)), 'bonus awarded');
+      } catch (e) {
+        for (const r of rows) q.coinsSet.run('failed', String(e.message).slice(0, 300), null, null, iso(), r.rowId);
+        log('error', `ManyChat бонус: Wix — ${e.message}`, { phone: key });
+        await tg(`⚠️ <b>Instagram bonus FAILED</b> (${esc(rows.map((r) => DESCR[r.kind]).join(' + '))}, ${total} coins) — award manually in Wix Loyalty\n${who(meta, key)}\nEmail: <code>${esc(email)}</code>\n${esc(String(e.message).slice(0, 200))}`);
+        await reply(key, T.later[lang](), 'bonus delayed');
+      }
+    })();
+    return { toAi: extra, done };
+  }
+
+  async function reply(key, text, why) {
+    try { await sendMc(key, text, why, 'coins'); } catch (e) { log('warn', `ManyChat: ответ о бонусе не ушёл: ${e.message}`, { phone: key }); }
+  }
+
+  // ---------- отметка в сторис ----------
+  async function onStory(key, meta) {
+    const lang = scriptLang(`${meta.firstName || ''} ${meta.lastName || ''}`) || ({ he: 'he', iw: 'he', ru: 'ru', en: 'en' }[String(meta.language || '').toLowerCase().slice(0, 2)]) || 'he';
+    const email = knownEmail(key);
+    const blocked = storyBlocked(key, email);
+    if (blocked) {
+      log('info', 'ManyChat story: бонус за сторис уже был за последние дни — только спасибо', { phone: key });
+      await tg(`⛔ <b>${DESCR.story} refused</b> — last bonus ${esc(String(blocked.at).slice(0, 10))} (limit 1 per ${C.storyDays} days)\n${who(meta, key)}`);
+      q.coinsAdd.run(iso(), key, email, 'story', 0, 'refused', null);
+      return reply(key, T.storyThanks[lang](), 'story thanks');
+    }
+    if (!email) {
+      setPending(key, { ...getPending(key), story: iso(), lang: getPending(key).lang || scriptLang(`${meta.firstName || ''} ${meta.lastName || ''}`) });
+      log('info', 'ManyChat story: email неизвестен — спросили почту', { phone: key });
+      return reply(key, T.storyAsk[lang](C.storyAmount), 'story ask email');
+    }
+    if (!on()) {
+      await tg(`⏸ <b>${DESCR.story} NOT awarded</b> (MC_COINS=off)\n${who(meta, key)}\nEmail: <code>${esc(email)}</code>`);
+      return reply(key, T.storyThanks[lang](), 'story thanks');
+    }
+    const idem = guidFrom(`${mcId(key)}story${iso().slice(0, 10)}`);
+    const rowId = reserve(key, email, 'story', C.storyAmount, idem);
+    if (!rowId) return null;
+    try {
+      const res = await award(key, meta, email, [{ kind: 'story', amount: C.storyAmount, rowId, idem }]);
+      log('info', `ManyChat story: начислено ${C.storyAmount}`, { phone: key });
+      await tg(`🪙 <b>${DESCR.story}</b>: +${C.storyAmount} AVA Coins\n${who(meta, key)}\nEmail: <code>${esc(email)}</code> · Wix contact ${res.contact.created ? 'created' : 'found'}`);
+      return reply(key, T.storyAwarded[lang](C.storyAmount), 'story awarded');
+    } catch (e) {
+      q.coinsSet.run('failed', String(e.message).slice(0, 300), null, null, iso(), rowId);
+      log('error', `ManyChat story: Wix — ${e.message}`, { phone: key });
+      await tg(`⚠️ <b>${DESCR.story} FAILED</b> (${C.storyAmount} coins) — award manually in Wix Loyalty\n${who(meta, key)}\nEmail: <code>${esc(email)}</code>\n${esc(String(e.message).slice(0, 200))}`);
+      return reply(key, T.storyThanks[lang](), 'story thanks');
+    }
+  }
+
+  return { welcome, onFollow, onInbound, onStory, extractEmail, textLang };
+}
+
+module.exports = { createMcCoins, extractEmail, textLang, scriptLang, WELCOME, WELCOME_OTHER_LINE, T };

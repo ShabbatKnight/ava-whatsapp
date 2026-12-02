@@ -7,6 +7,7 @@ const { isNotOnWhatsApp } = require('./providers');
 const crypto2 = require('crypto');
 const { guard } = require('./ai');
 const { isMcKey, mcId, mcRules, CHANNEL_LABEL } = require('./manychat');
+const { createMcCoins } = require('./mcCoins');
 
 const STOP_WORDS = new Set(['stop', 'unsubscribe', 'הסר', 'הסרה', 'להסיר', 'стоп', 'отписаться', 'отписка', 'отписать']);
 const STOP_REPLY = {
@@ -20,7 +21,7 @@ function isStop(text) {
   return STOP_WORDS.has(t);
 }
 
-function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null, ai = null, manychat = null }) {
+function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null, ai = null, manychat = null, loyalty = null }) {
   const { q } = store;
   const iso = (t = now()) => new Date(t).toISOString();
   const allowlist = new Set(cfg.TEST_ALLOWLIST.map((p) => toE164(p)).filter(Boolean));
@@ -379,14 +380,38 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   }
   const silence = (key) => q.chatUpsert.run({ phone: key, inb: null, echo: iso(), out: null });
 
+  function saveMcMeta(m) {
+    const meta = { ...mcMeta(m.key), channel: m.channel, updated: iso() };
+    for (const [k, v] of Object.entries({ firstName: m.firstName, lastName: m.lastName, igUsername: m.igUsername, language: m.language, liveChatUrl: m.liveChatUrl })) if (v) meta[k] = v;
+    q.kvSet.run(`mcmeta:${m.key}`, JSON.stringify(meta));
+    return meta;
+  }
+
+  // бонусы Instagram (подписка, сторис) — server/mcCoins.js
+  const coins = createMcCoins({ cfg, q, now, log, notifier, loyalty, mcId, sendMc: (...a) => sendMc(...a) });
+
+  // ---------- ManyChat: новый подписчик (/mc/follow) ----------
+  // Синхронно: ManyChat ждёт текст приветствия в ответе External Request (Response mapping → поле ava_welcome).
+  function handleMcFollow(m) {
+    const meta = saveMcMeta(m);
+    return coins.onFollow(m.key, meta);
+  }
+
+  // ---------- ManyChat: отметка в сторис (/mc/story) ----------
+  // Отметка — сообщение клиента: окно 24 ч открыто, отвечаем через ManyChat API. Текст (last_input_text) не читаем — он может быть старым.
+  function handleMcStory(m) {
+    const meta = saveMcMeta(m);
+    q.chatUpsert.run({ phone: m.key, inb: iso(), echo: null, out: null });
+    q.msgAdd.run(m.key, iso(), 'in', 'story', '[отметка AVA в сторис]');
+    return coins.onStory(m.key, meta);
+  }
+
   // ---------- вход ManyChat: /mc/inbound ----------
-  // m — результат manychat.parseInbound. Ничего не отправляет: складывает в inbox, ИИ ответит после AI_DEBOUNCE_SEC тишины.
+  // m — результат manychat.parseInbound. Складывает в inbox, ИИ ответит после AI_DEBOUNCE_SEC тишины.
+  // Исключение — email для бонуса Instagram (контакт ждёт подарок): начисление и ответ сразу, без ИИ.
   function handleMcInbound(m) {
     const key = m.key;
-    const prev = mcMeta(key);
-    const meta = { ...prev, channel: m.channel, updated: iso() };
-    for (const [k, v] of Object.entries({ firstName: m.firstName, lastName: m.lastName, igUsername: m.igUsername, language: m.language, liveChatUrl: m.liveChatUrl })) if (v) meta[k] = v;
-    q.kvSet.run(`mcmeta:${key}`, JSON.stringify(meta));
+    const meta = saveMcMeta(m);
     const ctx = { kind: 'mc', phone: key };
     // повтор: ManyChat не даёт id сообщения; тот же текст за MC_DUP_SEC — ретрай или повторный вызов правила, не новый вопрос
     const last = q.mcLastIn.get(key);
@@ -397,10 +422,16 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     q.chatUpsert.run({ phone: key, inb: iso(), echo: null, out: null });
     if (m.botOff) silence(key); // поле bot_off в ManyChat (Влад ведёт диалог сам)
     q.msgAdd.run(key, iso(), 'in', null, m.text);
+    const bonus = coins.onInbound(key, m.text, meta);
+    if (bonus && !bonus.toAi) {
+      const id = q.inboxAdd.run(iso(), key, m.text, null, 'coins').lastInsertRowid;
+      log('info', `ManyChat ${m.channel}: email для бонуса — без ИИ`, ctx);
+      return { status: 'coins', id, done: bonus.done };
+    }
     const status = aiModeFor(key) === 'off' ? 'human' : 'new';
     const id = q.inboxAdd.run(iso(), key, m.text, null, status).lastInsertRowid;
     log('info', `ManyChat ${m.channel}: входящее${status === 'human' ? ' (MC_AI=off — только сохранено)' : ''}`, ctx);
-    return { status: 'stored', id };
+    return { status: 'stored', id, done: bonus ? bonus.done : null };
   }
 
   const humanActive = (phone) => {
@@ -668,7 +699,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     const since = iso(now() - 7 * 24 * 3600e3);
     const stuck = q.stuck.all(iso(now() - 10 * 60e3));
     return {
-      mode: cfg.MODE, kinds: cfg.KINDS, ai: cfg.AI, mcAi: MC.AI, mcConfigured: Boolean(manychat && manychat.configured()), provider: provider.name, providerConfigured: provider.configured(),
+      mode: cfg.MODE, kinds: cfg.KINDS, ai: cfg.AI, mcAi: MC.AI, mcCoins: MC.coins ? MC.coins.mode : 'off', mcConfigured: Boolean(manychat && manychat.configured()), provider: provider.name, providerConfigured: provider.configured(),
       allowlist: [...allowlist].map(mask), counts: q.countByStatus.all(since), stuck: stuck.length,
       stoplist: q.stopAll.all().map((r) => ({ ...r, phone: mask(r.phone) })),
       bad: q.badAll.all().map((r) => ({ ...r, phone: mask(r.phone) })),
@@ -677,7 +708,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   }
 
   return { enqueue, processDue, planReminder, handleWixReminder, planConfirm, handleWixConfirm, resolveReschedule, reconcile, reconcileDue, handleEvents, handleInbox,
-    ai, handleAiBatch, processAiDue, handleMcInbound, mcMeta, chatInfo, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
+    ai, handleAiBatch, processAiDue, handleMcInbound, handleMcFollow, handleMcStory, mcMeta, chatInfo, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
     sendText, windowOpen, humanActive, unstop, stats, log, isStop };
 }
 
