@@ -76,7 +76,9 @@ CREATE INDEX IF NOT EXISTS learned_rules_status ON learned_rules(status, id);
 CREATE TABLE IF NOT EXISTS mc_spot (
   mc TEXT PRIMARY KEY, scan_at TEXT, click_at TEXT, last_at TEXT, reg_at TEXT,
   event_id TEXT, name TEXT, lang TEXT, gallery_url TEXT, gift_url TEXT, closes_at TEXT, email_opt_out INTEGER DEFAULT 0,
-  stopped_at TEXT, stop_reason TEXT, replied_a4_at TEXT, name_conflict INTEGER DEFAULT 0, gift_deadline TEXT, marketing INTEGER DEFAULT 1, offer_url TEXT, no_deadline INTEGER DEFAULT 0, updated_at TEXT NOT NULL
+  stopped_at TEXT, stop_reason TEXT, replied_a4_at TEXT, name_conflict INTEGER DEFAULT 0, gift_deadline TEXT, marketing INTEGER DEFAULT 1, offer_url TEXT, no_deadline INTEGER DEFAULT 0,
+  prev_reg_at TEXT, prev_event_id TEXT, prev_closes_at TEXT, prev_marketing INTEGER, prev_opt INTEGER, -- прошлая регистрация (письма её цепочки)
+  updated_at TEXT NOT NULL
 );
 -- серверные сообщения воронок A (A1n, A2n, A3, A4) и B (B3). key UNIQUE (spot:<mc>:<step> / follow:<mc>:B3) — раз на гостя;
 -- status: scheduled | sending | sent | dry | skipped | cancelled | failed. sending ставится ДО отправки.
@@ -95,7 +97,7 @@ CREATE TABLE IF NOT EXISTS links (
 
   // миграция: колонка name_conflict (базы, созданные ранними сборками 0.8.0)
   const spotCols = db.prepare('PRAGMA table_info(mc_spot)').all().map((c) => c.name);
-  for (const [c, def] of [['name_conflict', 'INTEGER DEFAULT 0'], ['gift_deadline', 'TEXT'], ['marketing', 'INTEGER DEFAULT 1'], ['offer_url', 'TEXT'], ['no_deadline', 'INTEGER DEFAULT 0']]) if (!spotCols.includes(c)) db.exec(`ALTER TABLE mc_spot ADD COLUMN ${c} ${def}`);
+  for (const [c, def] of [['name_conflict', 'INTEGER DEFAULT 0'], ['gift_deadline', 'TEXT'], ['marketing', 'INTEGER DEFAULT 1'], ['offer_url', 'TEXT'], ['no_deadline', 'INTEGER DEFAULT 0'], ['prev_reg_at', 'TEXT'], ['prev_event_id', 'TEXT'], ['prev_closes_at', 'TEXT'], ['prev_marketing', 'INTEGER'], ['prev_opt', 'INTEGER']]) if (!spotCols.includes(c)) db.exec(`ALTER TABLE mc_spot ADD COLUMN ${c} ${def}`);
 
   const q = {
     insertSend: db.prepare(`INSERT OR IGNORE INTO sends (key,kind,ref,phone,lang,template,params,button,meta,status,send_at,created_at,updated_at)
@@ -189,6 +191,12 @@ CREATE TABLE IF NOT EXISTS links (
         closes_at=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN COALESCE(closes_at,@closes_at) ELSE @closes_at END,
         email_opt_out=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN MAX(email_opt_out,@opt) ELSE @opt END,
         marketing=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN MIN(COALESCE(marketing,1),@marketing) ELSE @marketing END,
+        -- новое событие: прошлая регистрация уходит в prev_* (её письма ещё идут)
+        prev_reg_at=CASE WHEN reg_at IS NOT NULL AND event_id IS NOT @event_id THEN reg_at ELSE prev_reg_at END,
+        prev_event_id=CASE WHEN reg_at IS NOT NULL AND event_id IS NOT @event_id THEN event_id ELSE prev_event_id END,
+        prev_closes_at=CASE WHEN reg_at IS NOT NULL AND event_id IS NOT @event_id THEN closes_at ELSE prev_closes_at END,
+        prev_marketing=CASE WHEN reg_at IS NOT NULL AND event_id IS NOT @event_id THEN marketing ELSE prev_marketing END,
+        prev_opt=CASE WHEN reg_at IS NOT NULL AND event_id IS NOT @event_id THEN email_opt_out ELSE prev_opt END,
         no_deadline=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN no_deadline ELSE @no_deadline END,
         offer_url=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN COALESCE(offer_url,@offer_url) ELSE @offer_url END,
         gift_deadline=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN gift_deadline ELSE @gift_deadline END, -- дедлайн — от первой регистрации

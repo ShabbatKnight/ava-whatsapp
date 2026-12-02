@@ -355,6 +355,13 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     if (row.stopped_at) return { skipped: 'stopped' };
     if (regThisVisit(row)) return { ok: true, registered: true };
     planRec(row, t);
+    // нажал, но не зарегистрировался — знакомство не раньше REC (нажатие + 90 мин); регистрация пересчитает (fitA1iToD0)
+    const a1i = q.jobGet.get(keyFor(row, 'A1i'));
+    const recAt = t + S.recoverMin * MIN;
+    if (a1i && a1i.status === 'scheduled' && Date.parse(a1i.send_at) < recAt) {
+      const r = slotFor(recAt, { ...visitOpts(row, iso(t)), floorMs: recAt, ...(row.reg_at ? { e1: bounds(row) } : {}) });
+      plan(a1i.key, row.mc, 'A1i', recAt, r.at != null ? { ...r, how: 'after REC (clicked, not registered)' } : { skip: `clicked, not registered; no slot after REC: ${r.skip}` });
+    }
     return { ok: true };
   }
 
@@ -388,9 +395,16 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   }
 
   // A1i не ближе 30 мин к письму d0 (T_reg + 5 мин): перенос на d0 + 30 (в день визита до 22:00 и в окне), иначе пропуск
+  // После регистрации A1i — на скан + 60 мин (или сейчас, если прошло), если его отложило нажатие; затем правило d0
   function fitA1iToD0(row) {
-    const j = q.jobGet.get(keyFor(row, 'A1i'));
+    let j = q.jobGet.get(keyFor(row, 'A1i'));
     if (!j || j.status !== 'scheduled' || !row.reg_at) return;
+    const base0 = Math.max(Date.parse(row.scan_at || row.reg_at) + S.introMin * MIN, now());
+    if (Date.parse(j.send_at) > base0) {
+      const r0 = slotFor(base0, { ...visitOpts(row, row.last_at || iso()), floorMs: base0 });
+      j = plan(j.key, row.mc, 'A1i', base0, r0.at != null ? { ...r0, how: 'registered — back to scan + 60 min' } : { skip: r0.skip });
+      if (!j || j.status !== 'scheduled') return;
+    }
     const d0 = Date.parse(row.reg_at) + 5 * MIN;
     const at = Date.parse(j.send_at);
     if (Math.abs(at - d0) >= S.introGapMin * MIN) return;
@@ -403,12 +417,19 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   const e1Day = (row) => e1DayFor(Date.parse(row.reg_at), e1Opts(row));
   const e1At = (row) => e1AtFor(Date.parse(row.reg_at), e1Opts(row));
   // границы DM по письмам цепочки (e1/e2/e3 + 15 + 30 мин) с отдельными минимумами extra
-  const bounds = (row, extra = []) => chainBounds(spotChainTimes({ regMs: Date.parse(row.reg_at), eventDay: eventDayOf(row.event_id), closesAt: row.closes_at,
-    optOut: noMail(row), marketing: row.marketing !== 0, tz, shabbat: S.chainShabbat }), { tz, batchMin: S.chainBatchMin, gapMin: S.chainGapMin, extra });
+  // Границы по письмам цепочки текущей регистрации и прошлой (повторный визит: письма первого события ещё идут)
+  const chainOf = (regAt, eventId, closesAt, optOut, marketing) => (regAt ? spotChainTimes({ regMs: Date.parse(regAt), eventDay: eventDayOf(eventId), closesAt,
+    optOut: Boolean(optOut), marketing: marketing !== 0, tz, shabbat: S.chainShabbat }) : {});
+  const bounds = (row, extra = []) => {
+    const o = { tz, batchMin: S.chainBatchMin, gapMin: S.chainGapMin };
+    const prev = row.prev_reg_at ? chainBounds(chainOf(row.prev_reg_at, row.prev_event_id, row.prev_closes_at, row.prev_opt, row.prev_marketing), o) : [];
+    return chainBounds(chainOf(row.reg_at, row.event_id, row.closes_at, noMail(row), row.marketing), { ...o, extra: [...prev, ...extra] });
+  };
   // нижняя граница A3: T_reg + 1 ч; в пятницу (по Израилю) — T_reg + 35 мин
   const a3Floor = (reg) => reg + (T.parts(new Date(reg), tz).dow === 5 ? S.a3FriMin * MIN : S.a3MinHours * HOUR);
   const lastSentAt = (mc, exceptId) => { const x = (q.jobLastSent.get(mc, exceptId == null ? -1 : exceptId, mode() === 'dry' ? 'dry' : 'sent') || {}).at; return x ? Date.parse(x) : 0; };
   const lastA1iAt = (mc) => { const x = (q.jobLastA1i.get(mc, mode() === 'dry' ? 'dry' : 'sent') || {}).at; return x ? Date.parse(x) : 0; };
+  const visitAt = (row) => Math.max(Date.parse(row.scan_at || '') || 0, Date.parse(row.click_at || '') || 0);
   const lastInAt = (row) => { const li = q.mcLastIn.get(mcKey(row.mc)); const t = li ? Date.parse(li.at) : NaN; return Number.isFinite(t) ? t : 0; };
 
   // A3: T_reg + 4 ч в тот же календарный день (позже, иначе раньше), не раньше нижних границ:
@@ -424,7 +445,8 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     const ex = q.jobGet.get(key);
     const floor = Math.max(now(), a3Floor(reg), minAt, lastSentAt(row.mc, ex && ex.id) + (lastSentAt(row.mc, ex && ex.id) ? S.msgGapHours * HOUR : 0),
       lastInAt(row) ? lastInAt(row) + S.a3AfterInMin * MIN : 0,
-      lastA1iAt(row.mc) ? lastA1iAt(row.mc) + S.introGapMin * MIN : 0); // A1i ↔ A3 ≥ 30 мин
+      lastA1iAt(row.mc) ? lastA1iAt(row.mc) + S.introGapMin * MIN : 0, // A1i ↔ A3 ≥ 30 мин
+      visitAt(row) ? visitAt(row) + S.a3AfterVisitMin * MIN : 0); // не у стойки: ≥ скан/нажатие этого визита + 1 ч
     const e1 = { ymd: e1Day(row), notBefore: S.e1A3 };
     const o = { ...base(false), floorMs: floor, windowEndMs: winEnd(row.last_at), e1: bounds(row, [e1]) };
     // границы дня (e1), которыми выбран слот, сохраняются в meta: проверка при отправке берёт их же
@@ -594,7 +616,11 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       if (regThisVisit(row)) return done(j, 'skipped', 'not needed: registration received');
       if (!spotApi || !spotApi.configured()) return done(j, 'skipped', 'mc-status not configured');
       let st;
-      try { st = await spotApi.status(j.mc); } catch (e) { return done(j, 'skipped', `mc-status unavailable: ${e.message}`); }
+      try { st = await spotApi.status(j.mc); } catch (e) {
+        const retry = now() + S.statusRetryMin * MIN;
+        if (row.last_at && retry < winEnd(row.last_at)) { q.jobRetry.run(iso(retry), `mc-status unavailable: ${e.message}`.slice(0, 300), iso(), j.id); log('warn', `REC: mc-status недоступен — повтор в ${iso(retry)}`, ctx(j.mc)); return 'retry'; }
+        return done(j, 'skipped', `mc-status unavailable: ${e.message}`);
+      }
       if (recoverFrom(st, row, 'REC')) return done(j, 'done', 'registration recovered from mc-status');
       return done(j, 'skipped', 'not registered in this visit (mc-status)');
     }
@@ -610,6 +636,12 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     if (j.step === 'A1i') {
       if (!S.introUrl) return done(j, 'skipped', 'MC_SPOT_INTRO_URL not set');
       if (humanActive(key)) return done(j, 'cancelled', 'handoff / Vlad is handling this chat');
+      const ck = Date.parse(row.click_at || '');
+      if (Number.isFinite(ck) && !regThisVisit(row) && now() < ck + S.recoverMin * MIN) {
+        const r = slotFor(ck + S.recoverMin * MIN, { ...visitOpts(row, row.last_at), floorMs: ck + S.recoverMin * MIN });
+        if (r.skip) return done(j, 'skipped', `clicked, not registered; ${r.skip}`);
+        q.jobRetry.run(iso(r.at), 'clicked, not registered — after REC', iso(), j.id); return 'deferred';
+      }
       const vo = { ...visitOpts(row, row.last_at), ...(row.reg_at ? { e1: bounds(row) } : {}) }; // письма цепочки прошлой регистрации — +45 мин
       const g = gate(vo); if (g) return g;
       // A3 уже ушёл или стоит ближе 30 мин — знакомство не шлём

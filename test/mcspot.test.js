@@ -593,7 +593,7 @@ test('d0: A3 всегда ≥ T_reg + 35 мин; пятница — границ
     assert.ok(Date.parse(job(s, 'A3').send_at) - Z(regZ) >= 35 * M, `${regZ}: ${job(s, 'A3').send_at}`);
   }
   const f = setup({}, '2026-12-04T17:00:00Z');
-  await visitAt(f, '2026-12-04T17:20:00Z', '2026-12-04T17:21:00Z', '2026-12-04T17:22:00Z'); // пт 19:22 → граница 19:57 → 19:59
+  await visitAt(f, '2026-12-04T16:30:00Z', '2026-12-04T16:31:00Z', '2026-12-04T17:22:00Z'); // пт 19:22 → граница 19:57 (визит + 1 ч = 19:31) → 19:59
   assert.equal(job(f, 'A3').send_at, '2026-12-04T17:59:00.000Z');
 });
 
@@ -862,4 +862,62 @@ test('Р11-5: MC_COINS=off — сторис: спасибо без вопрос�
   await s.service.handleMcStory(m({ first_name: 'Аня' }));
   assert.equal(s.MC.texts().at(-1), 'Спасибо, что отметили AVA в сторис! 🤍\nAVA');
   assert.ok(s.N.tg.some((x) => /NOT awarded<\/b> \(MC_COINS=off\)/.test(x)));
+});
+
+// ---------- раунд 12 ----------
+test('Р12-1: повторный визит — границы писем обеих цепочек: событие вс (e3 пт 13:37), рег пт 10:00 → A3 не раньше 14:22', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T11:30:00Z', '2026-12-06T11:32:00Z', '2026-12-06T11:37:00Z', { eventId: '2026-12-06-cafe', closesAt: '2026-12-13T11:37:00Z' });
+  await visitAt(s, '2026-12-11T07:50:00Z', '2026-12-11T07:55:00Z', '2026-12-11T08:00:00Z', { eventId: '2026-12-11-cafe', closesAt: '2026-12-18T22:00:00Z' });
+  const row = s.store.q.spotGet.get(ID);
+  assert.equal(row.prev_event_id, '2026-12-06-cafe'); assert.equal(row.prev_reg_at, '2026-12-06T11:37:00.000Z');
+  assert.equal(job(s, 'A3').key, `spot:${ID}:2026-12-11-cafe:A3`);
+  assert.equal(job(s, 'A3').send_at, '2026-12-11T12:22:00.000Z', 'e3 прошлого события пт 13:37 + 45 мин = 14:22');
+});
+
+test('Р12-2: нажал без регистрации — A1i не раньше REC (нажатие + 90); регистрация возвращает A1i (скан + 60, правило d0)', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m());
+  s.now.set('2026-12-06T09:10:00Z'); s.service.handleSpotClick(m());
+  assert.equal(job(s, 'A1i').send_at, '2026-12-06T10:40:00.000Z', 'нажатие + 90 мин');
+  await at(s, '2026-12-06T10:00:00Z');
+  assert.equal(s.MC.sends().length, 0, 'в скан + 60 не ушло');
+  const t = setup({}, '2026-12-06T09:00:00Z');
+  t.service.handleSpotScan(m());
+  t.now.set('2026-12-06T09:10:00Z'); t.service.handleSpotClick(m());
+  t.now.set('2026-12-06T09:20:00Z'); t.service.handleSpotRegistered(reg({ regAt: '2026-12-06T09:20:00Z' })); // d0 9:25
+  assert.equal(job(t, 'A1i').send_at, '2026-12-06T10:00:00.000Z', 'скан + 60 (d0 далеко)');
+  const u = setup({}, '2026-12-06T09:00:00Z');
+  u.service.handleSpotScan(m());
+  u.now.set('2026-12-06T09:10:00Z'); u.service.handleSpotClick(m());
+  u.now.set('2026-12-06T09:50:00Z'); u.service.handleSpotRegistered(reg({ regAt: '2026-12-06T09:50:00Z' })); // d0 9:55 рядом со скан+60 → d0 + 30
+  assert.equal(job(u, 'A1i').send_at, '2026-12-06T10:25:00.000Z');
+  const v = setup({}, '2026-12-06T19:00:00Z'); // вс 21:00 нажал → REC 22:30 — после 22:00 → пропуск
+  v.service.handleSpotScan(m());
+  v.now.set('2026-12-06T19:05:00Z'); v.service.handleSpotClick(m());
+  assert.equal(job(v, 'A1i').status, 'skipped');
+});
+
+test('Р12-3: A3 не раньше скана/нажатия этого визита + 1 ч (гость обычного QR пришёл из директа со старой регистрацией)', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  // регистрация пришла через REC-восстановление с regAt ранее (обычный QR утром), скан из директа в 15:30
+  s.now.set('2026-12-06T13:30:00Z'); s.service.handleSpotScan(m());
+  s.service.handleSpotRegistered(reg({ regAt: '2026-12-06T13:25:00Z' })); // регистрация за 5 мин до скана
+  assert.ok(Date.parse(job(s, 'A3').send_at) >= Z('2026-12-06T14:30:00Z'));
+  const t = setup({}, '2026-12-06T09:00:00Z');
+  t.now.set('2026-12-06T12:30:00Z'); t.service.handleSpotScan(m()); // вс 14:30
+  t.service.handleSpotRegistered(reg({ regAt: '2026-12-06T09:00:00Z' })); // старая регистрация 11:00 → desired 15:00 = у стойки
+  assert.equal(job(t, 'A3').send_at, '2026-12-06T13:30:00.000Z', 'скан 14:30 + 1 ч = 15:30');
+});
+
+test('Р12-4: REC при недоступном mc-status — повтор через 10 мин, пока открыто окно', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m());
+  s.S.fail = true;
+  await at(s, '2026-12-06T10:30:00Z');
+  assert.equal(job(s, 'REC').status, 'scheduled'); assert.equal(job(s, 'REC').send_at, '2026-12-06T10:40:00.000Z');
+  s.S.fail = false;
+  s.S.st[ID] = { registered: true, eventId: 'ev-0612', regAt: '2026-12-06T09:30:00Z', name: 'Dana', lang: 'he', closesAt: '2026-12-13T22:00:00Z' };
+  await at(s, '2026-12-06T10:40:00Z');
+  assert.equal(job(s, 'REC').status, 'done'); assert.equal(job(s, 'A3').status, 'scheduled');
 });

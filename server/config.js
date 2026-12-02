@@ -101,6 +101,7 @@ function loadConfig(env = process.env) {
         a3FriMin: Number(env.MC_SPOT_A3_FRI_MIN || 35),            // в пятницу — не раньше T_reg + 35 мин (≥ 30 мин после d0)
         recoverMin: Number(env.MC_SPOT_RECOVER_MIN || 90),         // проверка регистрации через mc-status, если /registered не пришёл
         introGapMin: Number(env.MC_SPOT_INTRO_GAP_MIN || 30),      // A1i ↔ A3 и A1i ↔ d0 (T_reg + 5 мин) — не ближе 30 мин
+        a3AfterVisitMin: Number(env.MC_SPOT_A3_AFTER_VISIT_MIN || 60), // A3 не раньше скана/нажатия этого визита + 60 мин
         a3AfterInMin: Number(env.MC_SPOT_A3_AFTER_IN_MIN || 30),   // гость писал < 30 мин назад — A3 через 30 мин после его сообщения
         a4BeforeDeadlineMin: Number(env.MC_SPOT_A4_BEFORE_DEADLINE_MIN || 75), // A4: желаемо дедлайн − 75 мин
         a4DeadlineMarginMin: Number(env.MC_SPOT_A4_DEADLINE_MARGIN_MIN || 30), // A4 не позже дедлайн − 30 мин
