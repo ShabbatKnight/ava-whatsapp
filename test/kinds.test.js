@@ -1,4 +1,4 @@
-// Новые виды 1.12.2026: gallery_ready, gallery_expiring, review_request, payment_receipt.
+// Новые виды 1.12.2026: gallery_ready, gallery_expiring, review_request (payment_receipt убран 2.12 — чеки по WhatsApp не шлём).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { KINDS, TEXTS, FOOTERS, BUTTONS, render, GOOGLE_REVIEW_URL } = require('../server/templates');
@@ -6,8 +6,7 @@ const { setup } = require('./helpers');
 
 const TZ = 'Asia/Jerusalem';
 const TOKEN = 'Ab3dEfGh1jKlMn0pQrStUv'; // 22 знака, как токен галереи
-const RCPT = 'r_0123456789abcdefABCD';
-const ALL = 'gallery_ready,gallery_expiring,payment_receipt,review_request';
+const ALL = 'gallery_ready,gallery_expiring,review_request';
 const GV = { name: 'Dana Levi', shootDate: '2026-12-03', until: '2026-12-10T10:00:00.000Z', token: TOKEN };
 
 test('шаблоны: у каждого три языка, подвал, кнопка; переменные не в начале и не в конце; лимиты Meta', () => {
@@ -45,7 +44,7 @@ test('gallery_ready: параметры на трёх языках, кнопка
   assert.throws(() => KINDS.gallery_ready.build({ ...GV, name: '' }, 'he', TZ), /vars.name/);
 });
 
-test('gallery_expiring, review_request, payment_receipt: параметры и проверки', () => {
+test('gallery_expiring, review_request: параметры и проверки', () => {
   const ex = KINDS.gallery_expiring.build({ name: 'Dana', until: GV.until, token: TOKEN }, 'en', TZ);
   assert.deepEqual(ex.params, ['Dana', 'Thu, 10 Dec']);
   assert.equal(ex.button, TOKEN);
@@ -59,16 +58,12 @@ test('gallery_expiring, review_request, payment_receipt: параметры и �
   assert.equal(BUTTONS.ava_session_feedback.url, GOOGLE_REVIEW_URL);
   assert.match(FOOTERS.ava_session_feedback.he, /הסר/); // отказ в подвале = слово стоп-листа
 
-  const pr = KINDS.payment_receipt.build({ name: 'Анна Ким', amount: 360, what: 'Full Body 30 min\n+ Pet', receiptPath: RCPT }, 'ru');
-  assert.deepEqual(pr.params, ['Анна', '₪360', 'Full Body 30 min + Pet']);
-  assert.equal(pr.button, RCPT);
-  assert.match(render('ava_payment_receipt', 'ru', pr.params), /^Здравствуйте, Анна! Оплата ₪360 получена/);
-  assert.equal(KINDS.payment_receipt.build({ name: 'A', amount: '₪ 412.50', what: 'x', receiptPath: RCPT }).params[1], '₪412.5');
-  assert.throws(() => KINDS.payment_receipt.build({ name: 'A', amount: 'abc', what: 'x', receiptPath: RCPT }), /vars.amount/);
-  assert.throws(() => KINDS.payment_receipt.build({ name: 'A', amount: 0, what: 'x', receiptPath: RCPT }), /vars.amount/);
-  assert.throws(() => KINDS.payment_receipt.build({ name: 'A', amount: 10, receiptPath: RCPT }), /vars.what/);
-  assert.throws(() => KINDS.payment_receipt.build({ name: 'A', amount: 10, what: 'x', receiptPath: 'short' }), /vars.receiptPath/);
-  for (const k of ['gallery_ready', 'gallery_expiring', 'payment_receipt']) {
+  // чеки по WhatsApp не шлём (решение Влада 2.12): ни вида, ни шаблона
+  assert.equal(KINDS.payment_receipt, undefined);
+  assert.equal(TEXTS.ava_payment_receipt, undefined);
+  assert.equal(BUTTONS.ava_payment_receipt, undefined);
+  assert.equal(FOOTERS.ava_payment_receipt, undefined);
+  for (const k of ['gallery_ready', 'gallery_expiring']) {
     assert.equal(KINDS[k].api, true, k);
     assert.equal(KINDS[k].category, 'UTILITY', k);
     assert.ok(!KINDS[k].instant, `${k}: тихие часы действуют`);
@@ -111,16 +106,6 @@ test('gallery_expiring: срок прошёл до отправки — не ш�
   const row = s.store.q.getSendByKey.get('gallery_expiring:sess-2:2026-12-04');
   assert.equal(row.status, 'cancelled');
   assert.match(row.error, /галерея уже закрыта/);
-});
-
-test('payment_receipt: уходит сразу днём с кнопкой-токеном; выключен в WA_KINDS — пропуск', async () => {
-  const s = setup({ WA_KINDS: ALL }, '2026-12-03T10:00:00Z');
-  const r = s.service.enqueue({ kind: 'payment_receipt', ref: 'ord-77', phone: '052-000-1111', lang: 'he', vars: { name: 'Dana', amount: 360, what: 'Full Body 30 min', receiptPath: RCPT } });
-  assert.equal(r.status, 'scheduled');
-  await s.service.processDue();
-  assert.deepEqual(s.P.sent[0], { to: '+972520001111', name: 'ava_payment_receipt', lang: 'he', params: ['Dana', '₪360', 'Full Body 30 min'], button: RCPT });
-  const off = setup({ WA_KINDS: 'gift' }, '2026-12-03T10:00:00Z');
-  assert.equal(off.service.enqueue({ kind: 'payment_receipt', ref: 'ord-1', phone: '0520001111', vars: {} }).status, 'skipped');
 });
 
 const D1 = 'd1111111-1111-4111-8111-111111111111';

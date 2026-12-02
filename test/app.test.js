@@ -135,8 +135,8 @@ test('/wa/wix?kind=confirm → подтверждение; /b/<код> → 302 �
   a.close();
 });
 
-test('/wa/send: новые виды — галерея по contactId, чек с кнопкой, обязательные vars, отзыв через send нельзя', async () => {
-  const a = await boot({ WA_KINDS: 'gallery_ready,gallery_expiring,payment_receipt,review_request' });
+test('/wa/send: новые виды — галерея по contactId, обязательные vars, чека нет, отзыв через send нельзя', async () => {
+  const a = await boot({ WA_KINDS: 'gallery_ready,gallery_expiring,review_request' });
   const post = (b) => fetch(`${a.base}/wa/send`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-wa-key': 'int-tok' }, body: JSON.stringify(b) });
   const CID = 'c0ffee00-1111-4111-8111-111111111111';
   a.W.contacts.set(CID, { id: CID, locale: 'en', labels: [], phone: '+972541112233', phoneCountry: 'IL' });
@@ -155,9 +155,8 @@ test('/wa/send: новые виды — галерея по contactId, чек с
   const bad = await post({ kind: 'gallery_expiring', ref: 'sess-1:x', to: '0541112233', vars: { name: 'Dana', token: vars.token } });
   assert.equal(bad.status, 400);
   assert.match((await bad.json()).reason, /vars.until/);
-  // чек
-  const pr = await (await post({ kind: 'payment_receipt', ref: 'ord-5', to: '0541112233', lang: 'he', vars: { name: 'Dana', amount: 360, what: 'Full Body 30 min', receiptPath: 'r_0123456789abcdefABCD' } })).json();
-  assert.equal(pr.status, 'scheduled');
+  // чека нет (решение Влада 2.12) — неизвестный вид, 400
+  assert.equal((await post({ kind: 'payment_receipt', ref: 'ord-5', to: '0541112233', vars: { name: 'Dana' } })).status, 400);
   // отзыв планирует сам сервис
   assert.equal((await post({ kind: 'review_request', ref: 'b-1', to: '0541112233', vars: { name: 'Dana', start: '2026-12-02T10:00:00Z' } })).status, 400);
   a.close();

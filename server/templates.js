@@ -44,12 +44,6 @@ const TEXTS = {
     en: 'Hi {{1}}, thank you for coming to AVA on {{2}} 🤍\nWe\'d love to hear how it went, just reply to this message.\nAnd if you enjoyed it, a short Google review helps others find us.',
     ru: 'Здравствуйте, {{1}}! Спасибо, что пришли на съёмку в AVA {{2}} 🤍\nНам важно, как всё прошло, просто ответьте на это сообщение.\nА если понравилось, короткий отзыв в Google поможет другим нас найти.',
   },
-  // Оплата в терминале: {{1}} имя · {{2}} сумма · {{3}} что оплачено. Кнопка pay.anivea.com/r/{{1}} (чек Hyp)
-  ava_payment_receipt: {
-    he: 'היי {{1}}, התשלום בסך {{2}} התקבל, תודה!\nעבור: {{3}}.\nהקבלה נשלחה גם למייל, ואפשר לפתוח אותה בכפתור למטה.',
-    en: 'Hi {{1}}, we\'ve received your payment of {{2}}, thank you!\nFor: {{3}}.\nYour receipt has also been emailed to you, and you can open it with the button below.',
-    ru: 'Здравствуйте, {{1}}! Оплата {{2}} получена, спасибо!\nЗа: {{3}}.\nЧек также отправлен на email, открыть его можно кнопкой ниже.',
-  },
 };
 
 const FOOTERS = {
@@ -58,7 +52,6 @@ const FOOTERS = {
   ava_booking_confirmed: { he: 'AVA · צילום עצמי', en: 'AVA · self-photo studio', ru: 'AVA · студия селф-фото' },
   ava_photos_ready: { he: 'AVA · צילום עצמי', en: 'AVA · self-photo studio', ru: 'AVA · студия селф-фото' },
   ava_photos_expiring: { he: 'AVA · צילום עצמי', en: 'AVA · self-photo studio', ru: 'AVA · студия селф-фото' },
-  ava_payment_receipt: { he: 'AVA · צילום עצמי', en: 'AVA · self-photo studio', ru: 'AVA · студия селф-фото' },
   // маркетинговый шаблон — с отказом в подвале (слова совпадают со стоп-листом сервиса)
   ava_session_feedback: { he: 'AVA · להסרה השיבו הסר', en: 'AVA · Reply STOP to opt out', ru: 'AVA · Отписаться: ответьте стоп' },
 };
@@ -73,8 +66,6 @@ const BUTTONS = {
   ava_photos_expiring: { he: 'לגלריה', en: 'Open my gallery', ru: 'Открыть галерею', url: 'https://gallery.anivea.com/g/{{1}}' },
   // статическая ссылка, одна на все языки — в коде кнопка без параметра
   ava_session_feedback: { he: 'לכתיבת ביקורת', en: 'Leave a review', ru: 'Оставить отзыв', url: GOOGLE_REVIEW_URL },
-  // динамический конец — токен чека заказа; терминал при нажатии подписывает ссылку Hyp PrintHesh и делает 302
-  ava_payment_receipt: { he: 'לצפייה בקבלה', en: 'View receipt', ru: 'Открыть чек', url: 'https://pay.anivea.com/r/{{1}}' },
 };
 
 // Meta: в параметре нельзя переводы строк, табы и больше 4 пробелов подряд
@@ -90,13 +81,6 @@ function needName(vars) {
   if (!name) throw new Error('нет имени (vars.name)');
   return name;
 }
-// «₪360» / «₪360.5» — сумма из числа или строки с числом
-function money(v) {
-  const n = Number(String(v == null ? '' : v).replace(/[₪,\s]/g, ''));
-  if (!Number.isFinite(n) || n <= 0 || n > 100000) throw new Error('неверная сумма (vars.amount)');
-  return `₪${Number.isInteger(n) ? n : n.toFixed(2).replace(/0$/, '')}`;
-}
-
 /**
  * Виды сообщений.
  *   template — имя шаблона у Meta; category — UTILITY/MARKETING (маркетинг не шлём в шаббат);
@@ -185,20 +169,6 @@ const KINDS = {
       return { params: [name, shortDate(vars.start, lang, tz)], button: null };
     },
   },
-  // ---- оплата в терминале (ava-payment-system → POST /wa/send) ----
-  payment_receipt: {
-    template: 'ava_payment_receipt',
-    category: 'UTILITY',
-    api: true,
-    build(vars) {
-      const name = needName(vars);
-      const amount = money(vars.amount);
-      const what = clean(vars.what, 60);
-      if (!what) throw new Error('нет описания оплаты (vars.what)');
-      if (!TOKEN_RE.test(String(vars.receiptPath || ''))) throw new Error('неверный токен чека (vars.receiptPath)');
-      return { params: [name, amount, what], button: vars.receiptPath };
-    },
-  },
 };
 
 function render(template, lang, params) {
@@ -221,4 +191,4 @@ function langFromName(name) {
   return null;
 }
 
-module.exports = { KINDS, TEXTS, FOOTERS, BUTTONS, GOOGLE_REVIEW_URL, render, pickLang, langFromName, clean, firstName, money };
+module.exports = { KINDS, TEXTS, FOOTERS, BUTTONS, GOOGLE_REVIEW_URL, render, pickLang, langFromName, clean, firstName };
