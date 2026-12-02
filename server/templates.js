@@ -19,13 +19,13 @@ const TEXTS = {
     en: 'Hi {{1}}, your booking is confirmed! We look forward to seeing you on {{2}} at {{3}} at AVA self-photo studio 📸\nHaTachana compound, behind the Soho store.\nYou can move your session to another time free of charge up to 24 hours before it starts — just use the button below.',
     ru: 'Здравствуйте, {{1}}! Ваша запись подтверждена. Ждём вас {{2}} в {{3}} в студии самостоятельной фотосъёмки AVA 📸\nМитхам ха-Тахана, за магазином Soho.\nПеренести съёмку на другое время можно бесплатно не позднее чем за 24 часа до начала — кнопкой ниже.',
   },
-  // ЧЕРНОВИК 28.11.2026 — нужен «да» Влада на тексты до подачи в Meta
+  // Тексты утверждены Владом 2.12.2026 (+ строка про печатный сертификат в студии)
   ava_gift_card: {
-    he: 'היי {{1}}, תודה על הרכישה! 🎁\nשובר המתנה שלכם לסטודיו AVA מוכן: {{2}}.\nפתחו אותו בכפתור למטה, שמרו את התמונה והעבירו למי שאתם מעניקים — בוואטסאפ, מודפס, איך שנוח.',
-    en: 'Hi {{1}}, thank you for your purchase! 🎁\nYour AVA gift card is ready: {{2}}.\nOpen it with the button below, save the image and pass it on however you like — WhatsApp, printed, in an envelope.',
-    ru: 'Здравствуйте, {{1}}! Спасибо за покупку 🎁\nВаш подарочный сертификат AVA готов: {{2}}.\nОткройте его кнопкой ниже, сохраните картинку и передайте тому, кому дарите — в WhatsApp, на бумаге, как удобно.',
+    he: 'היי {{1}}, תודה על הרכישה! 🎁\nשובר המתנה שלכם לסטודיו AVA מוכן: {{2}}.\nפתחו אותו בכפתור למטה, שמרו את התמונה והעבירו למי שאתם מעניקים.\nרוצים שובר מודפס? אפשר לקבל אותו בסטודיו — כתבו לנו כאן כדי לתאם יום ושעה.',
+    en: 'Hi {{1}}, thank you for your purchase! 🎁\nYour AVA gift card is ready: {{2}}.\nOpen it with the button below, save the image and pass it on to the lucky recipient.\nPrefer a printed gift card? You can pick one up at the studio — just message us here to arrange a date and time.',
+    ru: 'Здравствуйте, {{1}}! Спасибо за покупку 🎁\nВаш подарочный сертификат AVA готов: {{2}}.\nОткройте его кнопкой ниже, сохраните картинку и передайте тому, кому дарите.\nХотите печатный сертификат? Его можно получить в студии — напишите нам здесь, чтобы согласовать дату и время.',
   },
-  // ЧЕРНОВИКИ 1.12.2026 (ветка claude/wa-kinds-1212) — нужен «да» Влада на тексты до подачи в Meta.
+  // Тексты утверждены Владом 2.12.2026 («остальное в текстах черновиков — ок»).
   // Фото готовы: {{1}} имя · {{2}} дата съёмки · {{3}} до какого дня доступна галерея. Кнопка gallery.anivea.com/g/{{1}}
   ava_photos_ready: {
     he: 'היי {{1}}, התמונות מהצילום שלכם ב-{{2}} בסטודיו AVA מוכנות 📸\nבגלריה האישית אפשר לסמן ♡ את האהובות ולהוריד אותן באיכות מלאה.\nהגלריה זמינה עד {{3}}, כדאי להוריד את התמונות עד אז.',
