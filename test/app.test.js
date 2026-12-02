@@ -134,3 +134,30 @@ test('/wa/wix?kind=confirm → подтверждение; /b/<код> → 302 �
   assert.match(html, /https:\/\/wa\.me\/972549928837/);
   a.close();
 });
+
+test('/wa/send: новые виды — галерея по contactId, обязательные vars, чека нет, отзыв через send нельзя', async () => {
+  const a = await boot({ WA_KINDS: 'gallery_ready,gallery_expiring,review_request' });
+  const post = (b) => fetch(`${a.base}/wa/send`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-wa-key': 'int-tok' }, body: JSON.stringify(b) });
+  const CID = 'c0ffee00-1111-4111-8111-111111111111';
+  a.W.contacts.set(CID, { id: CID, locale: 'en', labels: [], phone: '+972541112233', phoneCountry: 'IL' });
+  const vars = { name: 'Dana Levi', shootDate: '2026-12-03', until: '2026-12-10T10:00:00.000Z', token: 'Ab3dEfGh1jKlMn0pQrStUv' };
+  const r = await (await post({ kind: 'gallery_ready', ref: 'sess-1', contactId: CID, vars })).json();
+  assert.equal(r.status, 'scheduled');
+  await wait();
+  const m = a.sent[0].whatsapp_message.template;
+  assert.equal(m.name, 'ava_photos_ready');
+  assert.equal(m.language.code, 'en');
+  assert.deepEqual(m.components.find((c) => c.type === 'button').parameters, [{ type: 'text', text: 'Ab3dEfGh1jKlMn0pQrStUv' }]);
+  // ни телефона, ни contactId — пропуск (как раньше «нет телефона»); кривой contactId — 400
+  assert.equal((await (await post({ kind: 'gallery_ready', ref: 'sess-2', vars })).json()).status, 'skipped');
+  assert.equal((await post({ kind: 'gallery_ready', ref: 'sess-3', contactId: 'x', vars })).status, 400);
+  // нет обязательной переменной
+  const bad = await post({ kind: 'gallery_expiring', ref: 'sess-1:x', to: '0541112233', vars: { name: 'Dana', token: vars.token } });
+  assert.equal(bad.status, 400);
+  assert.match((await bad.json()).reason, /vars.until/);
+  // чека нет (решение Влада 2.12) — неизвестный вид, 400
+  assert.equal((await post({ kind: 'payment_receipt', ref: 'ord-5', to: '0541112233', vars: { name: 'Dana' } })).status, 400);
+  // отзыв планирует сам сервис
+  assert.equal((await post({ kind: 'review_request', ref: 'b-1', to: '0541112233', vars: { name: 'Dana', start: '2026-12-02T10:00:00Z' } })).status, 400);
+  a.close();
+});

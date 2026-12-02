@@ -106,12 +106,14 @@ function createApp({ cfg, service, store, provider }) {
   app.post('/wa/send', async (req, res) => {
     const auth = req.get('x-wa-key') || String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
     if (!cfg.INTERNAL_TOKEN || !safeEq(auth, cfg.INTERNAL_TOKEN)) return res.status(401).json({ ok: false, error: 'unauthorized' });
-    const { kind, ref, to, lang, vars } = req.body || {};
+    const { kind, ref, to, contactId, lang, vars } = req.body || {};
     const def = KINDS[kind];
     if (!def || !def.api) return res.status(400).json({ ok: false, error: `вид ${kind} нельзя через /wa/send` });
     if (!ref || !/^[\w:.\-/]{1,120}$/.test(String(ref))) return res.status(400).json({ ok: false, error: 'неверный ref' });
     try {
-      const r = service.enqueue({ kind, ref: String(ref), phone: to, lang, vars: vars || {} });
+      // телефон — `to` или контакт Wix `contactId`; нет ни того ни другого — 200 skipped (как раньше: «нет телефона»)
+      if (!to && contactId && !/^[0-9a-f-]{36}$/i.test(String(contactId))) return res.status(400).json({ ok: false, error: 'неверный contactId' });
+      const r = await service.enqueueApi({ kind, ref: String(ref), phone: to, contactId: to || !contactId ? null : String(contactId), lang, vars: vars || {} });
       res.status(r.status === 'error' ? 400 : 200).json(r);
     } catch (e) {
       service.log('error', `/wa/send: ${e.message}`, { kind, ref });

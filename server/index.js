@@ -26,6 +26,6 @@ setInterval(async () => {
   try {
     await service.processDue();
     await service.processAiDue();
-    if (cfg.MODE !== 'off' && cfg.KINDS.includes('reminder') && service.reconcileDue()) await service.reconcile();
+    if (cfg.MODE !== 'off' && (cfg.KINDS.includes('reminder') || cfg.KINDS.includes('review_request')) && service.reconcileDue()) await service.reconcile();
   } catch (e) { console.error('[wa] планировщик:', e.message); }
 }, 30e3);

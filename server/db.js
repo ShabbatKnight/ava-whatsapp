@@ -66,6 +66,8 @@ CREATE TABLE IF NOT EXISTS links (
     insertSend: db.prepare(`INSERT OR IGNORE INTO sends (key,kind,ref,phone,lang,template,params,button,meta,status,send_at,created_at,updated_at)
       VALUES (@key,@kind,@ref,@phone,@lang,@template,@params,@button,@meta,@status,@send_at,@now,@now)`),
     getSendByKey: db.prepare('SELECT * FROM sends WHERE key=?'),
+    // было ли уже сообщение этого вида на номер (отзыв — не чаще раза в N дней); себя не считаем
+    recentToPhone: db.prepare("SELECT id FROM sends WHERE kind=? AND phone=? AND status IN ('sent','sending') AND updated_at>=? AND key<>? LIMIT 1"),
     getSend: db.prepare('SELECT * FROM sends WHERE id=?'),
     due: db.prepare("SELECT * FROM sends WHERE status='scheduled' AND send_at<=? ORDER BY send_at LIMIT 50"),
     claim: db.prepare("UPDATE sends SET status='sending', attempts=attempts+1, updated_at=? WHERE id=? AND status='scheduled'"),
