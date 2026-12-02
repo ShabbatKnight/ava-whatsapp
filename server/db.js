@@ -164,13 +164,16 @@ CREATE TABLE IF NOT EXISTS links (
     ruleByDraft: db.prepare('SELECT * FROM learned_rules WHERE draft_id=?'),
     spotGet: db.prepare('SELECT * FROM mc_spot WHERE mc=?'),
     spotScan: db.prepare(`INSERT INTO mc_spot (mc,scan_at,last_at,updated_at) VALUES (@mc,@at,@at,@at)
-      ON CONFLICT(mc) DO UPDATE SET scan_at=@at, last_at=@at, updated_at=@at`),
+      ON CONFLICT(mc) DO UPDATE SET scan_at=@at, click_at=NULL, last_at=@at, updated_at=@at`),
     spotClick: db.prepare(`INSERT INTO mc_spot (mc,click_at,last_at,updated_at) VALUES (@mc,@at,@at,@at)
       ON CONFLICT(mc) DO UPDATE SET click_at=COALESCE(click_at,@at), last_at=@at, updated_at=@at`),
     spotLast: db.prepare('UPDATE mc_spot SET last_at=?, updated_at=? WHERE mc=?'),
     spotReg: db.prepare(`INSERT INTO mc_spot (mc,reg_at,event_id,name,lang,gallery_url,gift_url,closes_at,email_opt_out,updated_at)
       VALUES (@mc,@reg_at,@event_id,@name,@lang,@gallery_url,@gift_url,@closes_at,@opt,@now)
-      ON CONFLICT(mc) DO UPDATE SET reg_at=COALESCE(reg_at,@reg_at), event_id=@event_id, name=COALESCE(@name,name), lang=@lang,
+      ON CONFLICT(mc) DO UPDATE SET
+        reg_at=CASE WHEN event_id IS @event_id THEN COALESCE(reg_at,@reg_at) ELSE @reg_at END,
+        replied_a4_at=CASE WHEN event_id IS @event_id THEN replied_a4_at ELSE NULL END,
+        event_id=@event_id, name=COALESCE(@name,name), lang=@lang,
         gallery_url=COALESCE(@gallery_url,gallery_url), gift_url=COALESCE(@gift_url,gift_url), closes_at=COALESCE(@closes_at,closes_at),
         email_opt_out=@opt, updated_at=@now`),
     spotStop: db.prepare('UPDATE mc_spot SET stopped_at=COALESCE(stopped_at,?), stop_reason=COALESCE(stop_reason,?), updated_at=? WHERE mc=?'),
@@ -182,7 +185,7 @@ CREATE TABLE IF NOT EXISTS links (
     jobGet: db.prepare('SELECT * FROM mc_jobs WHERE key=?'),
     jobById: db.prepare('SELECT * FROM mc_jobs WHERE id=?'),
     jobsDue: db.prepare("SELECT * FROM mc_jobs WHERE status='scheduled' AND send_at<=? ORDER BY send_at LIMIT 50"),
-    jobPlan: db.prepare("UPDATE mc_jobs SET status=?, send_at=?, desired_at=?, reason=?, updated_at=? WHERE id=? AND status IN ('scheduled','skipped')"),
+    jobPlan: db.prepare("UPDATE mc_jobs SET status=?, send_at=?, desired_at=?, reason=?, meta=COALESCE(?,meta), updated_at=? WHERE id=? AND status IN ('scheduled','skipped')"),
     jobClaim: db.prepare("UPDATE mc_jobs SET status='sending', updated_at=? WHERE id=? AND status='scheduled' AND send_at<=?"),
     jobDone: db.prepare('UPDATE mc_jobs SET status=?, reason=?, variant=COALESCE(?,variant), sent_at=COALESCE(?,sent_at), updated_at=? WHERE id=?'),
     jobRetry: db.prepare("UPDATE mc_jobs SET status='scheduled', send_at=?, reason=?, updated_at=? WHERE id=? AND status='sending'"),

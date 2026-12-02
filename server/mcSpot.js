@@ -24,6 +24,8 @@ const isSpotShabbat = (p) => (p.dow === 5 && p.min >= 14 * 60) || (p.dow === 6 &
  *   shabbat true|false, e1: {ymd, notBefore '14:00'} | null, tz, blockDates }.
  * Желаемое вне разрешённого → ближайшее разрешённое ПОЗЖЕ; оно позже windowEnd → последнее разрешённое РАНЬШЕ windowEnd;
  * оно раньше floor → { skip }.
+ * o.dir: 'both' (по умолчанию, как выше) | 'forward' (только позже, в пределах окна) | 'back' (только раньше: последнее
+ *   разрешённое ≤ min(desired, windowEnd) и ≥ floor — для A4 «как можно позже в окне»).
  * → { at: ms, how: 'desired'|'later'|'earlier' } | { skip: причина }
  */
 function slotFor(desiredMs, o = {}) {
@@ -65,8 +67,15 @@ function slotFor(desiredMs, o = {}) {
 
   const fmt = (t) => (Number.isFinite(t) ? new Date(t).toISOString().slice(0, 16) : String(t));
   if (!(winEnd > floor)) return { skip: `window closed (window end ${fmt(winEnd)} ≤ not-before ${fmt(floor)})` };
+  const dir = o.dir || 'both';
+  if (dir === 'back') {
+    const b = backward(Math.min(desiredMs, winEnd));
+    if (b != null && b >= floor) return { at: b, how: b === desiredMs ? 'desired' : 'earlier' };
+    return { skip: `no allowed time between ${fmt(floor)} and ${fmt(Math.min(desiredMs, winEnd))}` };
+  }
   const want = Math.max(desiredMs, floor);
   const f = forward(want);
+  if (dir === 'forward') return f != null && f <= winEnd ? { at: f, how: f === desiredMs ? 'desired' : 'later' } : { skip: `no allowed time between ${fmt(want)} and window end ${fmt(winEnd)}` };
   if (f != null && f <= winEnd) return { at: f, how: f === desiredMs ? 'desired' : 'later' };
   const b = backward(winEnd);
   if (b != null && b >= floor) return { at: b, how: 'earlier' };
@@ -118,7 +127,7 @@ function withParam(url, k, v) {
 const validMc = (v) => /^\d{1,20}$/.test(String(v == null ? '' : v));
 
 // ---------- запрос статуса гостя у ava-spot-server ----------
-// GET ${SPOT_URL}/api/spot/mc-status?mc= (Bearer WA_INTERNAL_TOKEN) → { ok, registered, eventId, claimed, unsub, closesAt }
+// GET ${SPOT_URL}/api/spot/mc-status?mc= (Bearer WA_INTERNAL_TOKEN) → { ok, registered, eventId, claimed, unsub, closesAt, booked }
 function createSpotApi({ url, token, timeoutMs = 5000 }, fetchImpl = (...a) => fetch(...a)) {
   const configured = () => Boolean(url && token);
   async function status(mc) {
@@ -129,7 +138,8 @@ function createSpotApi({ url, token, timeoutMs = 5000 }, fetchImpl = (...a) => f
       const r = await fetchImpl(`${url}/api/spot/mc-status?mc=${encodeURIComponent(mc)}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, signal: ctrl.signal });
       let j = null; try { j = await r.json(); } catch { /* не JSON */ }
       if (!r.ok || !j || j.ok === false) throw new Error(`mc-status ${r.status}`);
-      return { registered: Boolean(j.registered), eventId: j.eventId || null, claimed: j.claimed === true ? true : j.claimed === false ? false : null, unsub: Boolean(j.unsub), closesAt: j.closesAt || null };
+      return { registered: Boolean(j.registered), eventId: j.eventId || null, claimed: j.claimed === true ? true : j.claimed === false ? false : null, unsub: Boolean(j.unsub), closesAt: j.closesAt || null,
+        booked: j.booked === true ? true : j.booked === false ? false : null };
     } catch (e) {
       if (e.name === 'AbortError') throw new Error('mc-status: таймаут');
       throw e;
@@ -139,21 +149,41 @@ function createSpotApi({ url, token, timeoutMs = 5000 }, fetchImpl = (...a) => f
 }
 
 // ---------- воронка ----------
+// Вопрос о времени (из A4, без приветствия) — для A3+ (A3 переносится на следующий день и несёт вопрос; A4 тогда нет)
+const Q = {
+  he: 'רוצים שנמצא לכם זמן נוח בסטודיו השבוע? ענו "כן" ונחזור אליכם עם שעות פנויות.',
+  en: 'Want us to find you a good time at the studio this week? Reply "yes" and we\'ll get back to you with available slots.',
+  ru: 'Подобрать удобное время в студии на этой неделе? Ответьте «да» — вернёмся со свободными слотами.',
+};
+
 // deps: send(key, text, buttons, why) — отправка карточки через ManyChat (окно 24 ч проверяет сама);
-//       humanActive(key), isStop(text), mcMeta(key), chatGet(key) → строка chats, signupLink(lang), loyalty (isMember)
+//       humanActive(key), isStop(text), mcMeta(key), signupLink(lang), loyalty (isMember)
 function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, humanActive, isStop, mcMeta, signupLink }) {
   const S = cfg.MC.spot;
   const C = cfg.MC.coins;
   const tz = cfg.TIMEZONE;
   const iso = (t = now()) => new Date(t).toISOString();
   const mode = () => S.mode;
-  const jobKey = (mc, step) => (step === 'B3' ? `follow:${mc}:B3` : `spot:${mc}:${step}`);
   const ymd = (t) => T.parts(new Date(t), tz).ymd;
   const base = (visit) => ({ tz, blockDates: cfg.BLOCK_DATES, hours: visit ? S.visitHours : S.hours, shabbat: !visit });
   const winEnd = (lastIso) => Date.parse(lastIso) + DAY - S.marginMin * MIN;
   const signUrl = (mc) => `${S.signBase}/s/${encodeURIComponent(S.signCode)}?mc=${mc}&src=ig`;
   const ctx = (mc) => ({ kind: 'spot', phone: mcKey(mc) });
   const langOf = (l) => (['he', 'en', 'ru'].includes(l) ? l : 'he');
+  const parseMeta = (j) => { try { return JSON.parse((j && j.meta) || '{}'); } catch { return {}; } };
+
+  // Ключи «раз на гостя»: A1n/A2n — на визит (день скана по Израилю), A3/A4 — на событие Spot; B3 — раз на контакт.
+  const VISIT = new Set(['A1n', 'A2n']);
+  const visitTag = (row) => ymd(Date.parse(row.scan_at || row.click_at || iso()));
+  const eventTag = (row) => String(row.event_id || 'noevent').replace(/:/g, '_');
+  const keyFor = (row, step) => (step === 'B3' ? `follow:${row.mc}:B3` : `spot:${row.mc}:${VISIT.has(step) ? visitTag(row) : eventTag(row)}:${step}`);
+  const sibling = (j, step) => j.key.replace(/:[^:]+$/, `:${step}`); // A3 того же события, что этот A4
+  // зарегистрирован в этот визит (регистрация не раньше скана; 10 мин — запас на расхождение часов серверов)
+  const regThisVisit = (row) => {
+    if (!row.reg_at) return false;
+    const v = Date.parse(row.scan_at || row.click_at || '');
+    return !Number.isFinite(v) || Date.parse(row.reg_at) > v - 10 * MIN;
+  };
 
   async function tg(html) {
     if (!notifier || !notifier.send) return;
@@ -162,30 +192,32 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
   const who = (mc) => { const m = mcMeta(mcKey(mc)) || {}; return `${m.igUsername ? `<b>@${esc(m.igUsername)}</b>` : esc(m.firstName || 'no name')} · <code>mc:${esc(mc)}</code>`; };
 
   // поставить / перепланировать; onlyNew — не трогать уже существующий
-  function plan(mc, step, desiredMs, res, { onlyNew = false, meta = null } = {}) {
-    const key = jobKey(mc, step);
+  function plan(key, mc, step, desiredMs, res, { onlyNew = false, meta = null } = {}) {
     const status = res.at != null ? 'scheduled' : 'skipped';
     const sendAt = res.at != null ? iso(res.at) : null;
     const reason = res.at != null ? res.how : res.skip;
-    const ins = q.jobAdd.run({ key, mc, step, status, send_at: sendAt, desired_at: iso(desiredMs), reason, meta: meta ? JSON.stringify(meta) : null, now: iso() });
+    const m = meta ? JSON.stringify(meta) : null;
+    const ins = q.jobAdd.run({ key, mc, step, status, send_at: sendAt, desired_at: iso(desiredMs), reason, meta: m, now: iso() });
     if (!ins.changes) {
       if (onlyNew) return q.jobGet.get(key);
       const ex = q.jobGet.get(key);
       if (!ex || !['scheduled', 'skipped'].includes(ex.status)) return ex;
-      q.jobPlan.run(status, sendAt, iso(desiredMs), reason, iso(), ex.id);
+      q.jobPlan.run(status, sendAt, iso(desiredMs), reason, m, iso(), ex.id);
     }
     log('info', status === 'scheduled' ? `${step}: на ${sendAt} (${reason})` : `${step}: пропуск — ${reason}`, ctx(mc));
     return q.jobGet.get(key);
   }
-  const cancel = (mc, steps, why) => { for (const s of steps) if (q.jobCancel.run(why, iso(), jobKey(mc, s)).changes) log('info', `${s}: отменено — ${why}`, ctx(mc)); };
+  const cancelKey = (key, step, mc, why) => { if (q.jobCancel.run(why, iso(), key).changes) log('info', `${step}: отменено — ${why}`, ctx(mc)); };
+  const cancel = (row, steps, why) => { for (const s of steps) cancelKey(keyFor(row, s), s, row.mc, why); };
 
   // ---------- входы ----------
   function onScan(m) {
     if (mode() === 'off') { log('info', 'Spot scan: MC_SPOT=off — ничего не делаем', ctx(m.id)); return { skipped: 'MC_SPOT=off' }; }
     const t = now();
     q.spotScan.run({ mc: m.id, at: iso(t) });
+    const row = q.spotGet.get(m.id);
     const desired = t + S.a1nMin * MIN;
-    const job = plan(m.id, 'A1n', desired, slotFor(desired, { ...base(true), floorMs: t, windowEndMs: winEnd(iso(t)) }), { onlyNew: true });
+    const job = plan(keyFor(row, 'A1n'), m.id, 'A1n', desired, slotFor(desired, { ...base(true), floorMs: t, windowEndMs: winEnd(iso(t)) }), { onlyNew: true });
     log('info', 'Spot scan: spot_ig записан', ctx(m.id));
     return { ok: true, a1n: job && job.status };
   }
@@ -194,11 +226,11 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
     if (mode() === 'off') { log('info', 'Spot click: MC_SPOT=off — ничего не делаем', ctx(m.id)); return { skipped: 'MC_SPOT=off' }; }
     const t = now();
     q.spotClick.run({ mc: m.id, at: iso(t) });
-    cancel(m.id, ['A1n'], 'clicked');
     const row = q.spotGet.get(m.id);
-    if (row.reg_at) return { ok: true, a2n: 'registered' };
+    cancel(row, ['A1n'], 'clicked');
+    if (regThisVisit(row)) return { ok: true, a2n: 'registered' };
     const desired = t + S.a2nMin * MIN;
-    const job = plan(m.id, 'A2n', desired, slotFor(desired, { ...base(true), floorMs: t, windowEndMs: winEnd(iso(t)) }), { onlyNew: true });
+    const job = plan(keyFor(row, 'A2n'), m.id, 'A2n', desired, slotFor(desired, { ...base(true), floorMs: t, windowEndMs: winEnd(iso(t)) }), { onlyNew: true });
     return { ok: true, a2n: job && job.status };
   }
 
@@ -210,78 +242,100 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
     if (mode() === 'off') { log('info', 'Spot registered: MC_SPOT=off — ничего не делаем', ctx(mc)); return { status: 200, json: { ok: true, skipped: 'MC_SPOT=off' } }; }
     const url = (v) => (/^https:\/\//.test(String(v || '')) ? String(v).slice(0, 600) : null);
     const isoOr = (v, d) => { const t = Date.parse(v || ''); return Number.isFinite(t) ? new Date(t).toISOString() : d; };
+    const eventId = String(b.eventId || '').slice(0, 80) || null;
     const before = q.spotGet.get(mc);
     q.spotReg.run({
-      mc, reg_at: isoOr(b.regAt, iso()), event_id: String(b.eventId || '').slice(0, 80) || null, name: String(b.name || '').trim().slice(0, 80) || null,
+      mc, reg_at: isoOr(b.regAt, iso()), event_id: eventId, name: String(b.name || '').trim().slice(0, 80) || null,
       lang: langOf(String(b.lang || '').toLowerCase().slice(0, 2)), gallery_url: url(b.galleryUrl), gift_url: url(b.giftUrl),
       closes_at: isoOr(b.closesAt, null), opt: b.emailOptOut ? 1 : 0, now: iso(),
     });
-    const dup = Boolean(before && before.reg_at);
-    cancel(mc, ['A1n', 'A2n'], 'registered');
+    const dup = Boolean(before && before.reg_at && (before.event_id || null) === eventId);
     const row = q.spotGet.get(mc);
-    if (dup) log('info', 'Spot registered: повтор — расписание не меняем', ctx(mc));
+    cancel(row, ['A1n', 'A2n'], 'registered');
+    if (dup) log('info', 'Spot registered: повтор того же события — расписание не меняем', ctx(mc));
     const a3 = planA3(row, { onlyNew: true });
-    const a4 = dup ? q.jobGet.get(jobKey(mc, 'A4')) : planA4(row);
-    return { status: 200, json: { ok: true, duplicate: dup, A3: a3 ? { status: a3.status, at: a3.send_at, reason: a3.reason } : null, A4: a4 ? { status: a4.status, at: a4.send_at, reason: a4.reason } : null } };
+    const a4 = dup ? q.jobGet.get(keyFor(row, 'A4')) : planA4(row);
+    const out = (j) => (j ? { status: j.status, at: j.send_at, reason: j.reason, plus: Boolean(parseMeta(j).plus) } : null);
+    return { status: 200, json: { ok: true, duplicate: dup, A3: out(a3), A4: out(a4) } };
   }
 
+  // A3: T_reg + 4 ч в тот же календарный день (позже, иначе раньше, но ≥ T_reg + 1 ч). Не выходит — «A3+»:
+  // на следующий день не раньше 12:00, текст A3 + вопрос о времени; A4 тогда не планируется.
   function planA3(row, opts = {}) {
     if (row.stopped_at) return null;
+    const key = keyFor(row, 'A3');
     const reg = Date.parse(row.reg_at);
     const desired = reg + S.a3Hours * HOUR;
-    if (!row.last_at) return plan(row.mc, 'A3', desired, { skip: 'no known chat activity (no scan/click/message) — window unknown' }, opts);
-    const res = slotFor(desired, { ...base(false), floorMs: Math.max(now(), reg + S.a3MinHours * HOUR), windowEndMs: winEnd(row.last_at), e1: { ymd: T.addDays(ymd(reg), 1), notBefore: S.e1A3 } });
-    return plan(row.mc, 'A3', desired, res, opts);
+    if (!row.last_at) return plan(key, row.mc, 'A3', desired, { skip: 'no known chat activity (no scan/click/message) — window unknown' }, { ...opts, meta: { plus: false } });
+    const o = { ...base(false), floorMs: Math.max(now(), reg + S.a3MinHours * HOUR), windowEndMs: winEnd(row.last_at) };
+    const regDay = ymd(reg);
+    for (const dir of ['forward', 'back']) {
+      const r = slotFor(desired, { ...o, dir });
+      if (r.at != null && ymd(r.at) === regDay) return plan(key, row.mc, 'A3', desired, r, { ...opts, meta: { plus: false } });
+    }
+    const nextDay = T.addDays(regDay, 1);
+    const want = T.localToUtc(nextDay, ...S.e1A3.split(':').map(Number), tz).getTime();
+    const r = slotFor(want, { ...o, e1: { ymd: nextDay, notBefore: S.e1A3 } });
+    if (r.at != null) r.how = `A3+ next day (${r.how})`;
+    const job = plan(key, row.mc, 'A3', want, r, { ...opts, meta: { plus: true } });
+    if (job && parseMeta(job).plus) planA4(row); // A4 — пропуск «вопрос уже в A3+»
+    return job;
   }
 
+  // A4: как можно позже в окне — windowEnd − 45 мин, ближайшее разрешённое раньше; ≥ A3 + 3 ч; в день e1 ≥ 10:30
   function planA4(row) {
     if (row.stopped_at || !row.reg_at) return null;
-    const desired = row.last_at ? Date.parse(row.last_at) + S.a4Hours * HOUR : now();
-    const a3 = q.jobGet.get(jobKey(row.mc, 'A3'));
-    if (!row.last_at) return plan(row.mc, 'A4', desired, { skip: 'no known chat activity — window unknown' });
-    if (!a3 || !['scheduled', 'sending', 'sent', 'dry'].includes(a3.status)) return plan(row.mc, 'A4', desired, { skip: `A3 not planned (${a3 ? a3.status : 'none'})` });
+    const key = keyFor(row, 'A4');
+    const a3 = q.jobGet.get(keyFor(row, 'A3'));
+    if (!row.last_at) return plan(key, row.mc, 'A4', now(), { skip: 'no known chat activity — window unknown' });
+    const desired = winEnd(row.last_at) - S.a4BeforeEndMin * MIN;
+    if (a3 && parseMeta(a3).plus) return plan(key, row.mc, 'A4', desired, { skip: 'A3+ carries the slot question — no A4' });
+    if (!a3 || !['scheduled', 'sending', 'sent', 'dry'].includes(a3.status)) return plan(key, row.mc, 'A4', desired, { skip: `A3 not planned (${a3 ? a3.status : 'none'})` });
     const a3At = Date.parse(a3.sent_at || a3.send_at);
     const reg = Date.parse(row.reg_at);
-    const res = slotFor(desired, { ...base(false), floorMs: Math.max(now(), a3At + S.gapHours * HOUR), windowEndMs: winEnd(row.last_at), e1: { ymd: T.addDays(ymd(reg), 1), notBefore: S.e1A4 } });
+    const res = slotFor(desired, { ...base(false), dir: 'back', floorMs: Math.max(now(), a3At + S.gapHours * HOUR), windowEndMs: winEnd(row.last_at), e1: { ymd: T.addDays(ymd(reg), 1), notBefore: S.e1A4 } });
     if (res.skip) res.skip = `${res.skip} (A4 must be ≥ A3 + ${S.gapHours} h)`;
-    return plan(row.mc, 'A4', desired, res);
+    return plan(key, row.mc, 'A4', desired, res);
   }
 
-  // /mc/inbound: T_last, STOP, перенос A4 (и A3, если он был пропущен из-за окна), ответ на A4 → Telegram
+  // /mc/inbound: T_last, STOP, перенос A4 (и A3, если он был пропущен из-за окна), ответ на A4 / A3+ → Telegram
   function onInbound(key, text) {
     const mc = mcId(key);
     const stop = isStop(text);
-    if (stop) cancel(mc, ['B3'], 'STOP');
+    if (stop) cancelKey(`follow:${mc}:B3`, 'B3', mc, 'STOP');
     const row = q.spotGet.get(mc);
     if (!row) return null;
     q.spotLast.run(iso(), iso(), mc);
     if (stop) {
       q.spotStop.run(iso(), 'STOP', iso(), mc);
-      cancel(mc, A_STEPS, 'STOP');
+      cancel(row, A_STEPS, 'STOP');
       return { stop: true };
     }
     const fresh = q.spotGet.get(mc);
-    const a4 = q.jobGet.get(jobKey(mc, 'A4'));
+    const a3 = fresh.reg_at ? q.jobGet.get(keyFor(fresh, 'A3')) : null;
+    const a4 = fresh.reg_at ? q.jobGet.get(keyFor(fresh, 'A4')) : null;
+    // предложение времени ушло: A4 или A3 с вопросом (A3+)
+    const offer = [a4, a3].find((j) => j && ['sent', 'dry'].includes(j.status) && (j.step === 'A4' || /\+question/.test(j.variant || '')));
     let notify = null;
-    if (a4 && ['sent', 'dry'].includes(a4.status) && !fresh.replied_a4_at && now() - Date.parse(a4.sent_at) < 7 * DAY) {
-      if (q.spotReplied.run(iso(), iso(), mc).changes) {
-        log('info', 'A4: гость ответил на предложение времени', ctx(mc));
-        notify = tg(`💬 <b>Spot guest replied to slot offer</b>${a4.status === 'dry' ? ' (dry: A4 was not really sent)' : ''}\n${who(mc)}\n«${esc(String(text || '[attachment]').slice(0, 300))}»\nAI draft follows as usual.`);
-      }
+    if (offer && !fresh.replied_a4_at && now() - Date.parse(offer.sent_at) < 7 * DAY && q.spotReplied.run(iso(), iso(), mc).changes) {
+      log('info', `${offer.step === 'A4' ? 'A4' : 'A3+'}: гость ответил на предложение времени`, ctx(mc));
+      notify = tg(`💬 <b>Spot guest replied to slot offer</b>${offer.status === 'dry' ? ' (dry: offer was not really sent)' : ''}\n${who(mc)}\n«${esc(String(text || '[attachment]').slice(0, 300))}»\nAI draft follows as usual.`);
     }
     if (fresh.reg_at && !fresh.stopped_at) {
-      // перепланируем только пропуски из-за времени/окна; пропуск по mc-status (не зарегистрирован, отписан) — окончательный
+      // перепланируем только пропуски из-за времени/окна; пропуск по mc-status (не зарегистрирован, отписан, бронь) — окончательный
       const replannable = (j) => !j || j.status === 'scheduled' || (j.status === 'skipped' && TIME_SKIP.test(j.reason || ''));
-      const a3 = q.jobGet.get(jobKey(mc, 'A3'));
       if (a3 && a3.status === 'skipped' && replannable(a3)) planA3(fresh);
-      if (replannable(a4)) planA4(fresh);
+      const a4now = q.jobGet.get(keyFor(fresh, 'A4'));
+      if (replannable(a4now)) planA4(fresh);
     }
     return { done: notify };
   }
 
   function onHandoff(key) {
     const mc = mcId(key);
-    cancel(mc, ['A3', 'A4', 'B3'], 'handoff to Vlad');
+    cancelKey(`follow:${mc}:B3`, 'B3', mc, 'handoff to Vlad');
+    const row = q.spotGet.get(mc);
+    if (row) cancel(row, ['A3', 'A4'], 'handoff to Vlad');
   }
 
   // гость Spot за последние MC_SPOT_IG_DAYS — приветствие нового подписчика не шлём (его подарок — SPOT50)
@@ -297,7 +351,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
     const desired = t + C.b3Hours * HOUR;
     const c = q.chatGet.get(key);
     const last = c && c.last_inbound_at ? c.last_inbound_at : iso(t);
-    return plan(mc, 'B3', desired, slotFor(desired, { ...base(false), floorMs: t, windowEndMs: winEnd(last) }), { onlyNew: true, meta: { email, lang: langOf(lang) } });
+    return plan(`follow:${mc}:B3`, mc, 'B3', desired, slotFor(desired, { ...base(false), floorMs: t, windowEndMs: winEnd(last) }), { onlyNew: true, meta: { email, lang: langOf(lang) } });
   }
 
   // ---------- отправка ----------
@@ -351,13 +405,22 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
     const row = q.spotGet.get(j.mc);
     if (!row) return done(j, 'skipped', 'no spot record');
     if (row.stopped_at) return done(j, 'cancelled', `stopped (${row.stop_reason || 'STOP'})`);
+    if (j.key !== keyFor(row, j.step)) return done(j, 'skipped', 'superseded by a newer visit / event');
+    // сильно просроченное (сервис стоял, планировщик не работал) — не досылаем задним числом
+    const late = now() - Date.parse(j.send_at);
+    if (late > (VISIT.has(j.step) ? 30 * MIN : 2 * HOUR)) return done(j, 'skipped', `stale: ${Math.round(late / MIN)} min overdue`);
     if (!row.last_at || winEnd(row.last_at) <= now()) return done(j, 'skipped', 'Instagram 24 h window closed');
 
     if (j.step === 'A1n' || j.step === 'A2n') {
       if (j.step === 'A1n' && row.click_at) return done(j, 'cancelled', 'clicked');
-      if (row.reg_at) return done(j, 'cancelled', 'registered');
+      if (regThisVisit(row)) return done(j, 'cancelled', 'registered');
       if (spotApi && spotApi.configured()) {
-        try { const st = await spotApi.status(j.mc); if (st.registered) return done(j, 'cancelled', 'registered (mc-status)'); } catch (e) { log('info', `${j.step}: mc-status недоступен (${e.message}) — решаем по своим данным`, ctx(j.mc)); }
+        try {
+          const st = await spotApi.status(j.mc);
+          // регистрация этого визита: новое событие, которого мы ещё не знаем, или у нас регистраций не было вовсе
+          const fresh = st.registered && (!row.reg_at || (st.eventId && st.eventId !== row.event_id));
+          if (fresh) return done(j, 'cancelled', 'registered (mc-status)');
+        } catch (e) { log('info', `${j.step}: mc-status недоступен (${e.message}) — решаем по своим данным`, ctx(j.mc)); }
       }
       return deliver(j, key, j.step === 'A1n' ? A1N : A2N, [{ caption: GALLERY_BTN, url: signUrl(j.mc) }], 'spot nudge');
     }
@@ -391,18 +454,27 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
         btns.push({ caption: t.gift, url: gUrl });
       }
       if (!btns.length) return done(j, 'skipped', 'no links (no galleryUrl, gift already claimed)');
-      const text = gift ? `${t.l1(name, date)}\n${t.l2}` : t.l1(name, date);
-      const r = await deliver(j, key, text, btns, 'spot gallery + gift');
-      if (r === 'sent' || r === 'dry') planA4(q.spotGet.get(j.mc)); // A4 ≥ A3 (факт) + 3 ч
+      let text = gift ? `${t.l1(name, date)}\n${t.l2}` : t.l1(name, date);
+      const plus = Boolean(parseMeta(j).plus);
+      if (plus && st.booked === true) {
+        j.variant += '+booked';
+        log('info', 'A3+: у гостя уже есть бронь (mc-status booked) — без вопроса о времени, как обычный A3', ctx(j.mc));
+      } else if (plus) {
+        j.variant += '+question';
+        text = `${text}\n\n${Q[lang]}`;
+      }
+      const r = await deliver(j, key, text, btns, plus ? 'spot gallery + gift + slot question (A3+)' : 'spot gallery + gift');
+      if ((r === 'sent' || r === 'dry') && !plus) planA4(q.spotGet.get(j.mc)); // A4 ≥ A3 (факт) + 3 ч
       return r;
     }
 
     // A4
-    const a3 = q.jobGet.get(jobKey(j.mc, 'A3'));
+    if (st.booked === true) return done(j, 'skipped', 'guest already booked (mc-status booked)');
+    const a3 = q.jobGet.get(sibling(j, 'A3'));
     if (!a3 || !['sent', 'dry'].includes(a3.status)) return done(j, 'skipped', `A3 not sent (${a3 ? a3.status : 'none'})`);
+    if (/\+question/.test(a3.variant || '')) return done(j, 'skipped', 'A3+ already asked the slot question');
     if (Date.parse(a3.sent_at) + S.gapHours * HOUR > now()) return done(j, 'skipped', `less than ${S.gapHours} h after A3`);
-    // бронь Wix после T_reg: почты гостя у этого сервиса нет (контракт mc-status её не отдаёт), брони по email не ищем
-    log('info', 'A4: проверка брони Wix — not checked (нет email гостя / поиска броней по email)', ctx(j.mc));
+    if (st.booked == null) log('info', 'A4: бронь — not checked (mc-status booked=null)', ctx(j.mc));
     const tpl = st.claimed === true ? A4.claimed : A4.notClaimed;
     return deliver(j, key, tpl[lang](name), [], 'slot offer');
   }
@@ -436,4 +508,4 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
   return { onScan, onClick, onRegistered, onInbound, onHandoff, recentScan, planB3, processDue, counts, runJob };
 }
 
-module.exports = { slotFor, createMcSpot, createSpotApi, closeDate, firstName, withParam, validMc, isSpotShabbat, A1N, A2N, A3, A4, GALLERY_BTN };
+module.exports = { slotFor, createMcSpot, createSpotApi, closeDate, firstName, withParam, validMc, isSpotShabbat, A1N, A2N, A3, A4, Q, GALLERY_BTN };
