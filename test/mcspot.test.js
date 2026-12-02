@@ -401,7 +401,7 @@ test('mc-status клиент: путь, Bearer, разбор ответа, ош�
     if (url.includes('mc=1')) return new Response(JSON.stringify({ ok: true, registered: true, eventId: 'e', claimed: null, unsub: false, closesAt: 'x' }), { status: 200 });
     return new Response('{}', { status: 401 });
   });
-  assert.deepEqual(await api.status('1'), { registered: true, eventId: 'e', claimed: null, unsub: false, closesAt: 'x', booked: null, name: null, lang: null, galleryUrl: null, giftUrl: null, regAt: null });
+  assert.deepEqual(await api.status('1'), { registered: true, eventId: 'e', claimed: null, unsub: false, closesAt: 'x', booked: null, emailOptOut: false, name: null, lang: null, galleryUrl: null, giftUrl: null, regAt: null });
   assert.equal(calls[0].url, 'https://spot.test/api/spot/mc-status?mc=1'); assert.equal(calls[0].auth, 'Bearer int-tok');
   await assert.rejects(api.status('2'), /mc-status 401/);
   assert.equal(createSpotApi({ url: '', token: 'x' }).configured(), false);
@@ -437,7 +437,7 @@ test('B3: через 20 ч, если не участник сайта; учас�
   // желаемо пн 08:00 (вне часов) → вперёд 10:00 пн = 08:00Z — в окне (до 09:30Z)
   assert.equal(job(s, 'B3').send_at, '2026-12-07T08:00:00.000Z');
   await at(s, '2026-12-07T08:00:00Z');
-  assert.equal(s.MC.texts()[1], 'Ещё ₪20 ждут вас 🙂 Регистрация на сайте за минуту с той же почтой 👇 https://www.anivea.com/ru/account/my-account');
+  assert.equal(s.MC.texts()[1], 'Ещё ₪20 ждут вас 🙂 Регистрация на сайте за минуту с той же почтой 👇 https://www.anivea.com/ru/account/my-account?utm_source=instagram&utm_medium=dm&utm_campaign=follow-b3');
   const mq = s.W.calls.find((c) => c.path === '/members/v1/members/query');
   assert.deepEqual(mq.body, { query: { filter: { loginEmail: 'anya@mail.com' } }, fieldsets: ['FULL'] });
 
@@ -553,7 +553,7 @@ test('ключи: повторный визит в другое событие �
   assert.equal(job(s, 'A1n').key, `spot:${ID}:2026-12-16:A1n`); assert.equal(job(s, 'A1n').status, 'scheduled');
   await at(s, '2026-12-16T09:15:00Z');
   assert.equal(job(s, 'A1n').status, 'sent', 'старая регистрация не считается регистрацией этого визита');
-  assert.match(s.store.db.prepare("SELECT * FROM mc_jobs WHERE key=?").get(`spot:${ID}:ev-0612:A4`).reason, /stale/, 'старый A4 через 9 дней не досылается');
+  assert.match(s.store.db.prepare("SELECT * FROM mc_jobs WHERE key=?").get(`spot:${ID}:ev-0612:A4`).reason, /superseded by a new visit/, 'новый визит отменяет старый A4 сразу при скане');
   // тот же день, второй скан — A1n второй раз не ставится
   s.service.handleSpotScan(m());
   assert.equal(s.store.db.prepare("SELECT COUNT(*) n FROM mc_jobs WHERE step='A1n' AND key LIKE ?").get(`%2026-12-16%`).n, 1);
@@ -644,12 +644,21 @@ test('В4: ответ на A4 — Telegram с языком, концом окн�
   await s.service.processAiDue();
   assert.equal(s.N.drafts.length, 1, 'черновик, не автоответ');
   assert.equal(s.MC.sends().length, 2, 'ИИ сам не ответил');
-  // следующее сообщение — снова обычный auto
+  // черновик держится до ответа Влада: следующее сообщение до ответа — тоже черновик
+  s.now.set('2026-12-07T09:05:00Z');
+  await say(s, 'ואפשר בערב?');
+  s.now.set('2026-12-07T09:06:00Z');
+  await s.service.processAiDue();
+  assert.equal(s.N.drafts.length, 2); assert.equal(s.MC.sends().length, 2);
+  // Влад отправил черновик → дальше обычный auto
+  const d = s.store.q.draftsRecent.all(1)[0];
+  await s.service.approveDraft(d.id, 'יש מקום מחר ב-12:00 🙂');
+  assert.equal(s.MC.sends().length, 3);
   s.now.set('2026-12-07T09:10:00Z');
   await say(s, 'ומה המחיר?');
   s.now.set('2026-12-07T09:11:00Z');
   await s.service.processAiDue();
-  assert.equal(s.MC.sends().length, 3);
+  assert.equal(s.MC.sends().length, 4);
 });
 
 test('В5: emailOptOut → A3 только с галереей (даже если A3+), A4 и вопрос не шлём', async () => {
@@ -681,7 +690,7 @@ test('В6: пятница — нижняя граница A3 = T_reg + 30 мин
 test('М1: иврит — RLM в начале строки с латинским именем, имя с заглавной; EN/RU без RLM', async () => {
   assert.equal(rtlLines('Dana, שלום\nשורה'), '‏Dana, שלום\nשורה');
   assert.equal(rtlLines('שלום Dana'), 'שלום Dana');
-  assert.equal(firstName('dana levi'), 'Dana'); assert.equal(firstName('аня'), 'аня');
+  assert.equal(firstName('dana levi'), 'Dana'); assert.equal(firstName('аня'), 'Аня'); assert.equal(firstName('דנה'), 'דנה');
   const s = setup({}, '2026-12-06T09:00:00Z');
   await visit(s, '2026-12-06T10:00:00Z', { name: 'dana' });
   await at(s, '2026-12-06T14:00:00Z');
@@ -716,4 +725,167 @@ test('М9: A1n видит регистрацию только в mc-status → �
 test('М10: parseInbound — id до 20 цифр', () => {
   assert.equal(parseInbound({ id: '1'.repeat(20) }).id, '1'.repeat(20));
   assert.equal(parseInbound({ id: '1'.repeat(21) }), null);
+});
+
+// ---------- раунд 3 ----------
+test('Р3-1: восстановление из mc-status сохраняет emailOptOut; emailOptOut из статуса → A3 только галерея, без A4', async () => {
+  const s = setup({}, '2026-12-06T09:55:00Z');
+  s.service.handleSpotScan(m());
+  s.S.st[ID] = { registered: true, eventId: 'ev-0612', regAt: '2026-12-06T10:00:00Z', name: 'Dana', lang: 'he', galleryUrl: 'https://spot.anivea.com/spot/g/ev-0612?t=x', closesAt: '2026-12-13T22:00:00Z', emailOptOut: true };
+  await at(s, '2026-12-06T10:10:00Z');
+  assert.equal(s.store.q.spotGet.get(ID).email_opt_out, 1);
+  assert.equal(job(s, 'A4').status, 'skipped'); assert.match(job(s, 'A4').reason, /opt-out/);
+  await at(s, '2026-12-06T14:00:00Z');
+  assert.deepEqual(s.MC.sends()[0].data.content.messages[0].buttons.map((x) => x.caption), ['לגלריה 📥']);
+  // без восстановления: регистрация без отказа, а mc-status говорит emailOptOut → тоже только галерея
+  const t = setup({}, '2026-12-06T09:00:00Z');
+  await visit(t, '2026-12-06T10:00:00Z');
+  t.S.st[ID] = { emailOptOut: true };
+  await at(t, '2026-12-06T14:00:00Z');
+  assert.equal(job(t, 'A3').variant, 'not_claimed+optout');
+});
+
+test('Р3-2: повторная подписка после приветствия B1 (бонус не начислялся) → пустой welcome + skip', () => {
+  const s = setup({ MC_COINS: 'on' });
+  assert.match(s.service.handleMcFollow(m({ first_name: 'Аня' })).welcome, /^Привет!/);
+  s.now.add(20 * 24 * H); // ожидание email давно истекло — но приветствие в истории есть
+  assert.deepEqual(s.service.handleMcFollow(m({ first_name: 'Аня' })), { welcome: '', skip: true });
+});
+
+test('Р3-3: A1n/A2n не переносятся через ночь — не помещается до 22:00 дня визита → пропуск; простой — не досылаем утром', async () => {
+  const s = setup({}, '2026-12-06T19:50:00Z'); // вс 21:50 → A1n желаемо 22:05
+  s.service.handleSpotScan(m());
+  assert.equal(job(s, 'A1n').status, 'skipped'); assert.match(job(s, 'A1n').reason, /no allowed time/);
+  const t = setup({}, '2026-12-06T19:30:00Z'); // вс 21:30 → A1n 21:45
+  t.service.handleSpotScan(m());
+  assert.equal(job(t, 'A1n').send_at, '2026-12-06T19:45:00.000Z');
+  await at(t, '2026-12-06T20:10:00Z'); // 22:10 — 25 мин просрочки, но уже после 22:00 дня визита
+  assert.equal(job(t, 'A1n').status, 'skipped'); assert.equal(t.MC.sends().length, 0);
+});
+
+test('Р3-4: STOP до первого скана — навсегда: ни A1n/A2n, ни A3/A4', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await say(s, 'הסר');
+  assert.ok(s.store.q.spotGet.get(ID).stopped_at);
+  await visit(s, '2026-12-06T10:00:00Z');
+  assert.equal(job(s, 'A1n'), undefined); assert.equal(job(s, 'A2n'), undefined);
+  assert.equal(job(s, 'A3'), undefined); assert.equal(job(s, 'A4'), undefined);
+  await at(s, '2026-12-06T14:00:00Z');
+  assert.equal(s.MC.sends().length, 0);
+});
+
+test('Р3-5: A3+ на следующий день не совпадает с настоящим e1 (≥ 12:00 и там)', async () => {
+  // чт 19:30 → A3+ пт ≥ 12:00; настоящий e1 = пт (чт+1) — совпадает, одно ограничение
+  // сб 19:30 (после шаббата) → A3+ вс ≥ 12:00; e1 = вс 10:00 — тот же день
+  // пт 19:30 → следующий день сб (шаббат) → A3+ сдвигается вперёд (вс), а e1 = вс → вс ≥ 12:00, не 10:00
+  const s = setup({}, '2026-12-04T17:20:00Z');
+  await visit(s, '2026-12-04T17:30:00Z'); // пт 19:30 (уже шаббат)
+  const a3 = job(s, 'A3');
+  assert.equal(a3.status, 'skipped', 'окно (сб 19:00) кончается раньше вс 12:00');
+  // прямая проверка правила через slotFor: два дня с поздним началом
+  assert.equal(slotFor(Z('2026-12-06T08:00:00Z'), { tz: 'Asia/Jerusalem', e1: [{ ymd: '2026-12-05', notBefore: '12:00' }, { ymd: '2026-12-06', notBefore: '12:00' }] }).at, Z('2026-12-06T10:00:00Z'));
+  const meta = JSON.parse(a3.meta);
+  assert.deepEqual(meta.e1.map((x) => x.ymd), ['2026-12-05', '2026-12-06'], 'A3+ хранит оба дня: следующий и настоящий e1');
+});
+
+test('Р3-6: пятница — граница A3 по умолчанию T_reg + 35 мин', async () => {
+  assert.equal(loadConfig({}).MC.spot.a3FriMin, 35);
+  const s = setup({}, '2026-12-04T10:00:00Z');
+  await visit(s, '2026-12-04T11:20:00Z'); // пт 13:20 → граница 13:55 → 13:59 ✓
+  assert.equal(job(s, 'A3').send_at, '2026-12-04T11:59:00.000Z');
+  const t = setup({}, '2026-12-04T10:00:00Z');
+  await visit(t, '2026-12-04T11:26:00Z'); // пт 13:26 → граница 14:01 > 13:59 → A3+ на след. день
+  assert.notEqual(job(t, 'A3').send_at, '2026-12-04T11:59:00.000Z');
+});
+
+test('Р3-7: проверка восстановления через 90 мин после нажатия, даже когда A1n/A2n уже не висят', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m());
+  s.now.set('2026-12-06T09:02:00Z'); s.service.handleSpotClick(m());
+  assert.equal(job(s, 'REC').send_at, '2026-12-06T10:32:00.000Z');
+  await at(s, '2026-12-06T09:32:00Z'); // A2n — mc-status ещё «не зарегистрирован»
+  assert.equal(job(s, 'A2n').status, 'sent');
+  s.S.st[ID] = { registered: true, eventId: 'ev-0612', regAt: '2026-12-06T09:40:00Z', name: 'Dana', lang: 'he', galleryUrl: 'https://spot.anivea.com/spot/g/ev-0612?t=x', closesAt: '2026-12-13T22:00:00Z' };
+  await at(s, '2026-12-06T10:32:00Z');
+  assert.equal(job(s, 'REC').status, 'done');
+  assert.equal(job(s, 'A3').status, 'scheduled'); assert.equal(job(s, 'A3').send_at, '2026-12-06T13:40:00.000Z');
+  // если /registered пришёл — REC отменён
+  const t = setup({}, '2026-12-06T09:00:00Z');
+  await visit(t, '2026-12-06T10:00:00Z');
+  assert.equal(job(t, 'REC').status, 'cancelled');
+});
+
+test('Р3-8: простой сервиса — просроченный A3 не пропускается, а перепланируется на остаток окна', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visit(s, '2026-12-06T10:00:00Z'); // A3 вс 16:00
+  await at(s, '2026-12-06T16:30:00Z'); // вс 18:30 — 2,5 ч просрочки
+  assert.equal(job(s, 'A3').status, 'scheduled');
+  assert.ok(Date.parse(job(s, 'A3').send_at) >= Z('2026-12-06T16:30:00Z'));
+  await s.service.processSpotDue();
+  assert.equal(job(s, 'A3').status, 'sent');
+});
+
+test('Р3-9: B3 не раньше email + 6 ч — иначе пропуск', async () => {
+  const s = setup({ MC_COINS: 'on' }, '2026-12-06T20:00:00Z'); // вс 22:00 → окно до пн 21:30, 20 ч → пн 18:00 ✓
+  s.service.handleMcFollow(m({ first_name: 'Аня' }));
+  await say(s, 'anya@mail.com');
+  assert.equal(job(s, 'B3').status, 'scheduled');
+  const t = setup({ MC_COINS: 'on', MC_B3_HOURS: '1' }, '2026-12-06T10:00:00Z'); // желаемо +1 ч, граница +6 ч → 18:00
+  t.service.handleMcFollow(m({ first_name: 'Аня' }));
+  await say(t, 'anya@mail.com');
+  assert.equal(job(t, 'B3').send_at, '2026-12-06T16:00:00.000Z');
+});
+
+test('Р3-10: принудительный черновик снимается передачей диалога и истекает через 24 ч', async () => {
+  let action = 'handoff';
+  const ai = { configured: () => true, async decide() { return action === 'handoff' ? { action: 'handoff', reason: 'x', urgency: 'normal', reply: '' } : { action: 'reply', reply: 'בשמחה' }; } };
+  const s = setup({ MC_AI: 'auto' }, '2026-12-06T09:00:00Z', { ai });
+  const k = `mcforcedraft:mc:${ID}`;
+  s.store.q.kvSet.run(k, '2026-12-07T09:00:00.000Z');
+  await say(s, 'שאלה');
+  s.now.set('2026-12-06T09:01:00Z'); await s.service.processAiDue();
+  assert.equal(s.store.q.kvGet.get(k).v, '', 'передача Владу снимает флаг');
+  // истечение: флаг в прошлом → обычный auto
+  action = 'reply';
+  const t = setup({ MC_AI: 'auto' }, '2026-12-07T10:00:00Z', { ai });
+  t.store.q.kvSet.run(k, '2026-12-07T09:00:00.000Z');
+  await say(t, 'שאלה');
+  t.now.set('2026-12-07T10:01:00Z'); await t.service.processAiDue();
+  assert.equal(t.N.drafts.length, 0); assert.equal(t.MC.sends().length, 1, 'через 24 ч — автоответ');
+});
+
+test('Р3-11: гость писал < 30 мин назад — A3 через 30 мин после его сообщения', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visit(s, '2026-12-06T10:00:00Z'); // A3 16:00
+  s.now.set('2026-12-06T13:50:00Z'); await say(s, 'תודה');
+  await at(s, '2026-12-06T14:00:00Z');
+  assert.equal(job(s, 'A3').status, 'scheduled'); assert.equal(job(s, 'A3').send_at, '2026-12-06T14:20:00.000Z');
+  await at(s, '2026-12-06T14:20:00Z');
+  assert.equal(job(s, 'A3').status, 'sent');
+});
+
+test('Р3-12: после закрытия галереи сообщение гостя не перепланирует A3/A4', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visit(s, '2026-12-06T10:00:00Z', { closesAt: '2026-12-06T12:00:00Z' });
+  s.S.st[ID] = { closesAt: '2026-12-06T12:00:00Z' };
+  await at(s, '2026-12-06T14:00:00Z');
+  assert.match(job(s, 'A3').reason, /gallery already closed/);
+  const before = job(s, 'A4').updated_at;
+  s.now.set('2026-12-06T15:00:00Z'); await say(s, 'hi');
+  assert.equal(job(s, 'A4').updated_at, before, 'A4 не трогали');
+});
+
+test('Р3-14 / Р3-13: firstName — заглавная для любого алфавита, кроме иврита; новый визит отменяет A3/A4 прошлого события сразу', async () => {
+  assert.equal(firstName('аня'), 'Аня'); assert.equal(firstName('éva'), 'Éva'); assert.equal(firstName('דנה'), 'דנה');
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visit(s, '2026-12-06T17:30:00Z'); // A3+ пн 12:00
+  s.now.set('2026-12-07T08:00:00Z'); // пн 10:00 — новый визит
+  s.service.handleSpotScan(m());
+  const old = s.store.db.prepare('SELECT * FROM mc_jobs WHERE key=?').get(`spot:${ID}:ev-0612:A3`);
+  assert.equal(old.status, 'cancelled'); assert.match(old.reason, /superseded by a new visit/);
+  // повторный скан в тот же день регистрации — A3 не отменяется
+  const t = setup({}, '2026-12-06T09:00:00Z');
+  await visit(t, '2026-12-06T10:00:00Z');
+  t.now.set('2026-12-06T10:30:00Z'); t.service.handleSpotScan(m());
+  assert.equal(job(t, 'A3').status, 'scheduled');
 });

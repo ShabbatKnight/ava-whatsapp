@@ -139,6 +139,7 @@ CREATE TABLE IF NOT EXISTS links (
     inboxPendingPhones: db.prepare("SELECT phone, MAX(at) last FROM inbox WHERE status='new' GROUP BY phone HAVING MAX(at)<=?"),
 
     msgAdd: db.prepare('INSERT INTO messages (phone,at,dir,source,text) VALUES (?,?,?,?,?)'),
+    msgHasSource: db.prepare('SELECT 1 x FROM messages WHERE phone=? AND source=? LIMIT 1'),
     mcLastIn: db.prepare("SELECT at, text FROM messages WHERE phone=? AND dir='in' ORDER BY id DESC LIMIT 1"),
     msgHistory: db.prepare('SELECT * FROM messages WHERE phone=? AND at>=? ORDER BY id DESC LIMIT ?'),
 
@@ -171,6 +172,9 @@ CREATE TABLE IF NOT EXISTS links (
     spotClick: db.prepare(`INSERT INTO mc_spot (mc,click_at,last_at,updated_at) VALUES (@mc,@at,@at,@at)
       ON CONFLICT(mc) DO UPDATE SET click_at=COALESCE(click_at,@at), last_at=@at, updated_at=@at`),
     spotLast: db.prepare('UPDATE mc_spot SET last_at=?, updated_at=? WHERE mc=?'),
+    // STOP навсегда — и до первого скана (строка создаётся)
+    spotStopAny: db.prepare(`INSERT INTO mc_spot (mc,stopped_at,stop_reason,updated_at) VALUES (?,?,?,?)
+      ON CONFLICT(mc) DO UPDATE SET stopped_at=COALESCE(stopped_at,excluded.stopped_at), stop_reason=COALESCE(stop_reason,excluded.stop_reason), updated_at=excluded.updated_at`),
     spotReg: db.prepare(`INSERT INTO mc_spot (mc,reg_at,event_id,name,lang,gallery_url,gift_url,closes_at,email_opt_out,updated_at)
       VALUES (@mc,@reg_at,@event_id,@name,@lang,@gallery_url,@gift_url,@closes_at,@opt,@now)
       ON CONFLICT(mc) DO UPDATE SET

@@ -380,6 +380,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   function mcMeta(key) {
     try { return JSON.parse((q.kvGet.get(`mcmeta:${key}`) || {}).v || '{}'); } catch { return {}; }
   }
+  const clearForceDraft = (key) => { if ((q.kvGet.get(`mcforcedraft:${key}`) || {}).v) q.kvSet.run(`mcforcedraft:${key}`, ''); };
   const silence = (key) => q.chatUpsert.run({ phone: key, inb: null, echo: iso(), out: null });
 
   function saveMcMeta(m) {
@@ -468,7 +469,8 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     try { spotRes = spot.onInbound(key, m.text); } catch (e) { log('error', `Spot: ${e.message}`, ctx); }
     if (spotRes && spotRes.done) spotRes.done.catch(() => {});
     // ответ на предложение времени (A4 / A3+) — только черновик Владу, даже при MC_AI=auto
-    if (spotRes && spotRes.forceDraft) q.kvSet.run(`mcforcedraft:${key}`, iso(now() + 2 * 3600e3));
+    // держится 24 ч или до ответа Влада (отправил черновик / «отвечу сам») или передачи диалога — что раньше
+    if (spotRes && spotRes.forceDraft) q.kvSet.run(`mcforcedraft:${key}`, iso(now() + 24 * 3600e3));
     const bonus = coins.onInbound(key, m.text, meta);
     if (bonus && !bonus.toAi) {
       const id = q.inboxAdd.run(iso(), key, m.text, null, 'coins').lastInsertRowid;
@@ -623,7 +625,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     const mc = isMcKey(phone);
     if (mc && mode === 'on') {
       const fd = (q.kvGet.get(`mcforcedraft:${phone}`) || {}).v;
-      if (fd && Date.parse(fd) > now()) { mode = 'draft'; q.kvSet.run(`mcforcedraft:${phone}`, ''); log('info', 'ответ на предложение времени Spot — только черновик', { phone }); }
+      if (fd && Date.parse(fd) > now()) { mode = 'draft'; log('info', 'после ответа на предложение времени Spot — только черновик', { phone }); }
     }
     if (mode === 'off') { mark('human', null, 'ИИ выключен'); return 'off'; }
     if (humanActive(phone)) { mark('human', null, mc ? `Влад ведёт диалог (ответ/передача за последние ${cfg.HUMAN_SILENCE_HOURS} ч)` : `Влад отвечал из приложения за последние ${cfg.HUMAN_SILENCE_HOURS} ч`); return 'human'; }
@@ -685,6 +687,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   // Instagram / Messenger: ответы Влада из приложения сервер не видит — после передачи бот молчит в этом чате
   // HUMAN_SILENCE_HOURS (MC_HANDOFF_SILENCE) и, если задан MC_HANDOFF_TAG, ставит тег в ManyChat (условие в Default Reply)
   async function mcHandedOff(key) {
+    clearForceDraft(key);
     try { spot.onHandoff(key); } catch (e) { log('error', `Spot handoff: ${e.message}`, { phone: key }); }
     if (MC.handoffSilence) silence(key);
     if (MC.handoffTag && manychat && manychat.configured()) {
@@ -726,6 +729,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     if (!windowOpen(d.phone)) return { ok: false, error: isMcKey(d.phone) ? 'прошло 24 ч с последнего сообщения клиента — ответить можно только из приложения Instagram / ManyChat Live Chat' : 'прошло 24 ч с последнего сообщения клиента — ответить можно только из приложения' };
     await sendTo(d.phone, body.slice(0, isMcKey(d.phone) ? 1000 : 4000), 'ответ Влада через бота', 'owner');
     q.draftDone.run('sent', body, iso(), id);
+    clearForceDraft(d.phone); // Влад ответил — дальше обычный режим ИИ
     // Одобренный черновик — это ответ бота, а не «Влад ведёт диалог сам»: бот НЕ замолкает,
     // следующий вопрос клиента снова придёт черновиком (решение Влада 2.12.2026).
     // Текст изменён → после ответа (не задерживая отправку) ищем в правке общее правило (LEARN_FROM_EDITS).
@@ -779,7 +783,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     const d = q.draftGet.get(id);
     const r = q.draftDone.run('skipped', null, iso(), id);
     // Instagram / Messenger: «отвечу сам» — ответ из приложения сервер не увидит, поэтому бот замолкает сразу
-    if (r.changes > 0 && d && isMcKey(d.phone)) silence(d.phone);
+    if (r.changes > 0 && d && isMcKey(d.phone)) { silence(d.phone); clearForceDraft(d.phone); }
     return { ok: r.changes > 0 };
   }
   function draftView(id) {

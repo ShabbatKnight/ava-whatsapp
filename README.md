@@ -294,8 +294,8 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 **Б. «Say hi to new followers» → Flow Builder.** Automations → «Say hi to new followers» (сейчас остановлена) → ⋯ → Switch to Flow Builder. По документации ManyChat Follow to DM настраивается как Quick Automation (задержка, Opening DM с кнопкой, follow-up); про действия до первого сообщения документация молчит — проверить в редакторе:
 
 Схема (единственная, 0.8.0):
-1. **Actions → Set User Field** `ava_welcome` = пусто (чтобы не осталось значение прошлого раза). Поле `ava_skip` (Text или Boolean) создать так же.
-2. **Actions → External Request**: POST `https://ava-whatsapp-production.up.railway.app/mc/follow`; Headers `X-AVA-Key` = `MC_SECRET`; Body — **Full Contact Data**; **Response mapping**: `$.welcome` → `ava_welcome`, `$.skip` → `ava_skip`. Сервер всегда отвечает `{welcome, lang, skip}`; `skip: true` и пустой `welcome` — гостю Spot (spot_ig < 7 дней) и аккаунту, уже получившему бонус за подписку.
+1. **Actions → Set User Field**: очистить **оба** поля — `ava_welcome` = пусто и `ava_skip` = пусто (чтобы не осталось значение прошлого раза). Поле `ava_skip` (Text) создать так же, как `ava_welcome`.
+2. **Actions → External Request**: POST `https://ava-whatsapp-production.up.railway.app/mc/follow`; Headers `X-AVA-Key` = `MC_SECRET`; Body — **Full Contact Data**; **Response mapping**: `$.welcome` → `ava_welcome`, `$.skip` → `ava_skip`. Сервер всегда отвечает `{welcome, lang, skip}`; `skip: true` и пустой `welcome` — гостю Spot (spot_ig < 7 дней), аккаунту, уже получившему бонус за подписку, и аккаунту, которому приветствие B1 уже отправлялось (повторная подписка).
 3. **Condition**: `ava_skip` ≠ true **И** `ava_welcome` не пусто → **Send Message** `{{ava_welcome}}`. Иначе — ничего не слать (ветки со статичным текстом нет: если сервер недоступен, лучше промолчать, чем прислать подарок гостю Spot).
 
 **Подавление — только на сервере.** Тег `spot_ig` в ManyChat ставится для аналитики, в условия «Say hi» его не добавлять: сервер сам знает, кто сканировал Spot (запись скана — в любом режиме `MC_SPOT`, даже off).
@@ -332,6 +332,21 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 - Иврит: строка, начинающаяся с латиницы/имени, получает U+200F; латинское имя в нижнем регистре пишется с заглавной. A1n/A2n (HE + EN) — без RLM.
 - `parseInbound`: id до 20 цифр (как `mc` у Spot).
 - **Quick reply «כן 🙂» к A4/A3+ не сделан:** по документации ManyChat Dynamic Block (раздел каналов) для Instagram быстрые ответы — только типов `content`/`node`/`flow`, `dynamic_block_callback` для Instagram не указан. Вариант на будущее — quick reply `flow` на флоу ManyChat, который вызывает External Request (нужен Flow ID, делается руками).
+
+**Раунд 3 (второе ревью).**
+- Восстановление из mc-status сохраняет `emailOptOut`; `emailOptOut` или `unsub` в статусе → A3 только с галереей, A4 нет.
+- A1n/A2n — только в день визита до 22:00 (`MC_SPOT_VISIT_HOURS`) и в окне, через ночь не переносятся (кнопка ведёт на форму текущего события).
+- STOP сохраняется навсегда, в том числе до первого скана (строка `mc_spot` со `stopped_at`): ни A1n/A2n, ни A3/A4, ни проверки восстановления.
+- A3+ на следующий день: если настоящий день e1 (`e1DayFor`) другой, ограничение «≥ 12:00» действует и в нём (`slotFor` принимает несколько дней `e1`).
+- Пятница: A3 ≥ T_reg + 35 мин (`MC_SPOT_A3_FRI_MIN`, `MC_SPOT_RECOVER_MIN`, `MC_SPOT_A3_AFTER_IN_MIN`, `MC_B3_MIN_HOURS`, ≥ 30 мин после d0).
+- REC: через 90 мин после скана/нажатия (`MC_SPOT_RECOVER_MIN`), если `/mc/spot/registered` не пришёл, — запрос mc-status и при регистрации план A3/A4 (сообщения не шлёт).
+- Простой сервиса: A3/A4, просроченные больше 2 ч, перепланируются по правилам на остаток окна (A1n/A2n/B3 — не досылаются).
+- B3 не раньше email + 6 ч (`MC_B3_MIN_HOURS`, иначе пропуск); ссылка B3 с `utm_source=instagram&utm_medium=dm&utm_campaign=follow-b3`.
+- Черновик вместо автоответа после ответа на A4/A3+ держится 24 ч или до ответа Влада (отправил черновик / «Don't send») или передачи диалога.
+- Гость писал меньше 30 мин назад — A3 откладывается на 30 мин после его сообщения (`MC_SPOT_A3_AFTER_IN_MIN`).
+- Сообщение гостя перепланирует A3/A4 только пока галерея события открыта (`closes_at`).
+- Новый скан в другой день отменяет незавершённые A3/A4 прошлого события сразу.
+- `{name}`: первая буква заглавная для любого алфавита, кроме иврита.
 
 **Решения (оставлены как есть).**
 - `claimed: null` (ошибка Wix на стороне Spot) → A3 со строкой подарка, A4 — вариант «ещё не получил».

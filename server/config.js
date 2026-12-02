@@ -88,6 +88,7 @@ function loadConfig(env = process.env) {
         appId: env.MC_LOYALTY_APP_ID || '553c79f3-5625-4f38-b14b-ef7c0d1e87df', // как в галереях («начислено вручную»)
         followLabel: env.MC_FOLLOW_LABEL || 'Source: Instagram follow', // метка контакта Wix при B2 (Find or Create Label)
         b3Hours: Number(env.MC_B3_HOURS || 20),            // B3 «ещё ₪20 ждут» — через N ч после email (по правилам времени A3/A4)
+        b3MinHours: Number(env.MC_B3_MIN_HOURS || 6),      // B3 не раньше email + 6 ч (иначе пропуск)
       },
       // Воронка A «гость Spot через Instagram» (спецификация 2.12.2026): /mc/spot/scan, /mc/spot/click, /mc/spot/registered.
       // off (по умолчанию) — входы отвечают 200 и ничего не делают; dry — всё считается и пишется в журнал, но не отправляется; on — работает.
@@ -100,7 +101,9 @@ function loadConfig(env = process.env) {
         a2nMin: Number(env.MC_SPOT_A2N_MIN || 30),                 // A2n: T_click + 30 мин
         a3Hours: Number(env.MC_SPOT_A3_HOURS || 4),                // A3: T_reg + 4 ч
         a3MinHours: Number(env.MC_SPOT_A3_MIN_HOURS || 1),         // A3 не раньше T_reg + 1 ч
-        a3FriMin: Number(env.MC_SPOT_A3_FRI_MIN || 30),            // в пятницу — не раньше T_reg + 30 мин
+        a3FriMin: Number(env.MC_SPOT_A3_FRI_MIN || 35),            // в пятницу — не раньше T_reg + 35 мин (≥ 30 мин после d0)
+        recoverMin: Number(env.MC_SPOT_RECOVER_MIN || 90),         // проверка регистрации через mc-status, если /registered не пришёл
+        a3AfterInMin: Number(env.MC_SPOT_A3_AFTER_IN_MIN || 30),   // гость писал < 30 мин назад — A3 через 30 мин после его сообщения
         a4BeforeEndMin: Number(env.MC_SPOT_A4_BEFORE_END_MIN || 45), // A4: как можно позже — windowEnd − 45 мин (ближайшее разрешённое раньше)
         gapHours: Number(env.MC_SPOT_GAP_HOURS || 3),              // A4 ≥ A3 + 3 ч
         marginMin: Number(env.MC_SPOT_WINDOW_MARGIN_MIN || 30),    // окно = T_last + 24 ч − 30 мин

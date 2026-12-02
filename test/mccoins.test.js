@@ -238,10 +238,12 @@ test('ошибка Wix: запись failed, клиенту «добавим в 
   assert.match(s.N.tg[0], /FAILED.*award manually.*403/s);
   assert.equal(s.store.q.coinsRecent.all(1)[0].status, 'failed');
   s.W.fail = null;
-  s.service.handleMcFollow(p({ first_name: 'Аня' }));
+  // 0.8.0: повторная подписка того же аккаунта — приветствие уже было, второй раз не шлём и почту не ждём;
+  // после ошибки Влад начисляет вручную (Telegram FAILED → award manually)
+  assert.deepEqual(s.service.handleMcFollow(p({ first_name: 'Аня' })), { welcome: '', skip: true });
   s.now.add(3600e3);
   await say(s, 'anya@mail.com');
-  assert.equal(s.W.earned.length, 1, 'после ошибки follow можно начислить (тот же idempotencyKey — Wix не задвоит)');
+  assert.equal(s.W.earned.length, 0);
 });
 
 test('сторис: email известен → +5 «Instagram story mention», второй раз за 30 дней — только спасибо; через 31 день — снова', async () => {

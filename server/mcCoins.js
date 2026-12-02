@@ -112,8 +112,9 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, onFo
 
   function onFollow(key, meta) {
     const done = q.coinsFollowByKey.get(key);
-    // аккаунт уже получил бонус за подписку (отписался и подписался снова) — приветствие с подарком не шлём
-    if (done) { log('info', 'ManyChat follow: бонус за подписку этому аккаунту уже был — приветствие не шлём', { phone: key }); return { welcome: '', skip: true }; }
+    // аккаунт уже получил бонус за подписку или уже получал приветствие B1 (отписался и подписался снова) — не шлём
+    const greeted = Boolean((kvJson(`mcpend:${key}`) || {}).follow) || Boolean(q.msgHasSource.get(key, 'mc_welcome'));
+    if (done || greeted) { log('info', `ManyChat follow: ${done ? 'бонус за подписку уже был' : 'приветствие уже отправлялось'} — не шлём`, { phone: key }); return { welcome: '', skip: true }; }
     const w = welcome(meta);
     setPending(key, { ...getPending(key), follow: iso(), lang: w.detected ? w.lang : null });
     q.msgAdd.run(key, iso(), 'out', 'mc_welcome', w.text);
