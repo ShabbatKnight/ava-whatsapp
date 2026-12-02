@@ -308,7 +308,7 @@ test('сценарий: пятница 11:00 → A3 пт 15:00 (шаббата �
   assert.equal(job(t, 'A4').send_at, '2026-12-05T08:00:00.000Z', 'e1 письма в вс → сб без границы: самое близкое к 09:45 — 10:00');
 });
 
-test('A3: claimed → без строки и кнопки подарка, A4 не уходит; EN/RU тексты; без giftUrl — запасная ссылка', async () => {
+test('A3: claimed → без строки и кнопки подарка, A4 → вариант A4g (сертификат); EN/RU тексты; без giftUrl — запасная ссылка', async () => {
   const s = setup({}, '2026-12-06T09:00:00Z');
   await visitAt(s, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z', { lang: 'en', name: 'x@y.com' });
   s.S.st[ID] = { claimed: true };
@@ -317,7 +317,8 @@ test('A3: claimed → без строки и кнопки подарка, A4 н�
   assert.deepEqual(s.MC.sends().at(-1).data.content.messages[0].buttons.map((x) => x.caption), ['Gallery 📥']);
   assert.equal(job(s, 'A4').status, 'scheduled');
   await at(s, '2026-12-07T08:45:00Z');
-  assert.equal(job(s, 'A4').status, 'skipped'); assert.match(job(s, 'A4').reason, /claimed/);
+  assert.equal(job(s, 'A4').status, 'sent'); assert.equal(job(s, 'A4').variant, 'a4g:claimed');
+  assert.equal(s.MC.texts().at(-1), 'Glad you enjoyed it 🤍 Want to treat someone close too? An AVA photo session gift card arrives by email in a minute 👇');
 
   const e = setup({}, '2026-12-06T09:00:00Z');
   await visitAt(e, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z', { lang: 'en', giftUrl: '' });
@@ -351,14 +352,15 @@ test('A4: N часов вниз, < 1 ч — «меньше часа»; giftDeadl
   assert.match(A4.en('', 3, '12:00'), /about 3 more hours/);
 });
 
-test('A4: не уходит при booked / отказе от писем / закрытой галерее; не в день A3', async () => {
-  for (const [st, re] of [[{ booked: true }, /booked/], [{ emailOptOut: true }, /opt-out|unsubscribed/], [{ closesAt: '2026-12-07T08:00:00Z' }, /gallery already closed/]]) {
+test('A4: booked → A4g; отказ от писем → ничего; закрытая галерея → напоминание о дедлайне не уходит', async () => {
+  for (const [st, status, re] of [[{ booked: true }, 'sent', null], [{ emailOptOut: true }, 'skipped', /opt-out|unsubscribed/], [{ closesAt: '2026-12-07T08:00:00Z' }, 'skipped', /gallery already closed/]]) {
     const s = setup({}, '2026-12-06T09:00:00Z');
     await visitAt(s, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z');
     await at(s, '2026-12-06T14:00:00Z');
     s.S.st[ID] = st;
     await at(s, '2026-12-07T08:45:00Z');
-    assert.equal(job(s, 'A4').status, 'skipped'); assert.match(job(s, 'A4').reason, re);
+    assert.equal(job(s, 'A4').status, status, JSON.stringify(st));
+    if (re) assert.match(job(s, 'A4').reason, re); else assert.equal(job(s, 'A4').variant, 'a4g:booked');
   }
 });
 
@@ -643,4 +645,54 @@ test('раунд 8: mc-story клиент — POST, Bearer, тело {mc}, ра�
   assert.deepEqual(await api.story('1'), { ok: true, awarded: true, amount: 5, lang: 'he', name: 'Dana', reason: null });
   assert.deepEqual(calls[0], { url: 'https://spot.test/api/spot/mc-story', method: 'POST', auth: 'Bearer int-tok', body: { mc: '1' } });
   await assert.rejects(api.story('2'), /mc-story 404: guest not found/);
+});
+
+// ---------- раунд 9: A4g «сертификат» ----------
+test('A4g: тексты HE/EN/RU дословно, кнопка → offerUrl + c=dm-a4g; без offerUrl — /gift с UTM', async () => {
+  const run = async (lang, o, st) => {
+    const s = setup({}, '2026-12-06T09:00:00Z');
+    await visitAt(s, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z', { lang, ...o });
+    await at(s, '2026-12-06T14:00:00Z');
+    s.S.st[ID] = st;
+    await at(s, '2026-12-07T08:45:00Z');
+    return s.MC.sends().at(-1).data.content.messages[0];
+  };
+  const he = await run('he', { offerUrl: 'https://spot.anivea.com/spot/go/ev-0612/offer?t=tok1' }, { claimed: true });
+  assert.equal(he.text, '‏Dana, שמחים שנהניתם 🤍 רוצים לפנק גם מישהו קרוב? שובר מתנה לצילום באווא מגיע למייל תוך דקה 👇');
+  assert.deepEqual(he.buttons, [{ type: 'url', caption: 'לשובר מתנה 🎁', url: 'https://spot.anivea.com/spot/go/ev-0612/offer?t=tok1&c=dm-a4g' }]);
+  const en = await run('en', {}, { booked: true, offerUrl: 'https://spot.anivea.com/spot/go/ev-0612/offer?t=tok9' });
+  assert.equal(en.text, 'Dana, glad you enjoyed it 🤍 Want to treat someone close too? An AVA photo session gift card arrives by email in a minute 👇');
+  assert.deepEqual(en.buttons.map((b) => [b.caption, b.url]), [['Gift card 🎁', 'https://spot.anivea.com/spot/go/ev-0612/offer?t=tok9&c=dm-a4g']], 'offerUrl из mc-status');
+  const ru = await run('ru', { name: 'Аня' }, { claimed: true });
+  assert.equal(ru.text, 'Аня, рады, что вам понравилось 🤍 Хотите порадовать кого-то близкого? Сертификат на съёмку в AVA придёт на почту за минуту 👇');
+  assert.deepEqual(ru.buttons.map((b) => [b.caption, b.url]), [['Сертификат 🎁', 'https://www.anivea.com/gift?utm_source=instagram&utm_medium=instagram&utm_campaign=spot-dm&utm_content=dm-a4g']]);
+});
+
+test('A4g: напоминание о дедлайне не помещается → слот по правилам A4g (windowEnd − 45); при отправке claimed → A4g, не claimed после дедлайна → пропуск', async () => {
+  const mk = async () => {
+    const s = setup({}, '2026-12-06T09:00:00Z');
+    await visitAt(s, '2026-12-06T17:25:00Z', '2026-12-06T17:27:00Z', '2026-12-06T17:30:00Z'); // вс 19:30 → A3 пн 12:00, дедлайн пн 19:30
+    assert.equal(job(s, 'A4').status, 'skipped', 'до сообщения гостя окно кончается в пн');
+    await at(s, '2026-12-07T10:00:00Z');
+    s.now.set('2026-12-07T13:00:00Z'); await say(s, 'תודה'); // пн 15:00 → окно до вт 14:30
+    assert.equal(job(s, 'A4').status, 'scheduled'); assert.equal(job(s, 'A4').send_at, '2026-12-08T11:45:00.000Z', 'вт 13:45 = windowEnd − 45');
+    assert.match(job(s, 'A4').reason, /A4g slot/);
+    return s;
+  };
+  const c = await mk(); c.S.st[ID] = { claimed: true };
+  await at(c, '2026-12-08T11:45:00Z');
+  assert.equal(job(c, 'A4').status, 'sent'); assert.equal(job(c, 'A4').variant, 'a4g:claimed');
+  const n = await mk();
+  await at(n, '2026-12-08T11:45:00Z');
+  assert.equal(job(n, 'A4').status, 'skipped'); assert.match(job(n, 'A4').reason, /deadline passed/);
+});
+
+test('A4: не claimed и до дедлайна — напоминание о дедлайне (как раньше); emailOptOut в форме — A4 не планируется', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z');
+  await at(s, '2026-12-06T14:00:00Z'); await at(s, '2026-12-07T08:45:00Z');
+  assert.equal(job(s, 'A4').variant, 'not_claimed'); assert.match(s.MC.texts().at(-1), /תזכורת קטנה/);
+  const o = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(o, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z', { emailOptOut: true });
+  assert.match(job(o, 'A4').reason, /opt-out/);
 });

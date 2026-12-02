@@ -103,6 +103,7 @@ function loadConfig(env = process.env) {
         a3AfterInMin: Number(env.MC_SPOT_A3_AFTER_IN_MIN || 30),   // гость писал < 30 мин назад — A3 через 30 мин после его сообщения
         a4BeforeDeadlineMin: Number(env.MC_SPOT_A4_BEFORE_DEADLINE_MIN || 75), // A4: желаемо дедлайн − 75 мин
         a4DeadlineMarginMin: Number(env.MC_SPOT_A4_DEADLINE_MARGIN_MIN || 30), // A4 не позже дедлайн − 30 мин
+        a4gBeforeEndMin: Number(env.MC_SPOT_A4G_BEFORE_END_MIN || 45), // A4g (сертификат): желаемо windowEnd − 45 мин
         a4EndMarginMin: Number(env.MC_SPOT_A4_END_MARGIN_MIN || 15), // A4 — не позже windowEnd − 15 мин
         gapHours: Number(env.MC_SPOT_GAP_HOURS || 3),              // A4 ≥ A3 + 3 ч
         marginMin: Number(env.MC_SPOT_WINDOW_MARGIN_MIN || 30),    // окно = T_last + 24 ч − 30 мин
