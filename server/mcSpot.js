@@ -137,9 +137,9 @@ const withName = (n, rest, sep = ', ') => (n ? `${n}${sep}${rest}` : rest.charAt
 // HH:MM дедлайна; «завтра», если дедлайн не в день отправки
 const until = (lang, hhmm, tomorrow) => (tomorrow ? ({ he: `מחר ב-${hhmm}`, en: `tomorrow ${hhmm}`, ru: `завтра ${hhmm}` }[lang]) : hhmm);
 const A3 = {
-  he: { l1: (n, d) => withName(n, `התמונות מעמדת AVA Spot מחכות לכם בגלריה עד ${d} — שמרו את האהובות 📥`), l2: (u) => `ומתנה: ₪50 לצילום בסטודיו שלנו — ההצעה בתוקף 24 שעות, עד ${u}. הקוד כבר בקישור 👇`, gallery: 'לגלריה 📥', gift: 'לקבל ₪50 🎁' },
-  en: { l1: (n, d) => withName(n, `your AVA Spot photos are in the gallery until ${d} — save your favorites 📥`), l2: (u) => `And a gift: ₪50 toward a session at our studio — valid for 24 hours, until ${u}. The code is already in the link 👇`, gallery: 'Gallery 📥', gift: 'Claim ₪50 🎁' },
-  ru: { l1: (n, d) => withName(n, `фото со Spot ждут вас в галерее до ${d} — сохраните любимые 📥`), l2: (u) => `И подарок: ₪50 на съёмку в нашей студии — предложение действует 24 часа, до ${u}. Код уже в ссылке 👇`, gallery: 'Галерея 📥', gift: 'Забрать ₪50 🎁' },
+  he: { l2small: 'ומתנה קטנה: ₪50 לצילום בסטודיו שלנו. הקוד כבר בקישור 👇', l1: (n, d) => withName(n, `התמונות מעמדת AVA Spot מחכות לכם בגלריה עד ${d} — שמרו את האהובות 📥`), l2: (u) => `ומתנה: ₪50 לצילום בסטודיו שלנו — ההצעה בתוקף 24 שעות, עד ${u}. הקוד כבר בקישור 👇`, gallery: 'לגלריה 📥', gift: 'לקבל ₪50 🎁' },
+  en: { l2small: 'And a small gift: ₪50 toward a session at our studio. The code is already in the link 👇', l1: (n, d) => withName(n, `your AVA Spot photos are in the gallery until ${d} — save your favorites 📥`), l2: (u) => `And a gift: ₪50 toward a session at our studio — valid for 24 hours, until ${u}. The code is already in the link 👇`, gallery: 'Gallery 📥', gift: 'Claim ₪50 🎁' },
+  ru: { l2small: 'И небольшой подарок: ₪50 на съёмку в нашей студии. Код уже в ссылке 👇', l1: (n, d) => withName(n, `фото со Spot ждут вас в галерее до ${d} — сохраните любимые 📥`), l2: (u) => `И подарок: ₪50 на съёмку в нашей студии — предложение действует 24 часа, до ${u}. Код уже в ссылке 👇`, gallery: 'Галерея 📥', gift: 'Забрать ₪50 🎁' },
 };
 // A4 — последнее напоминание о дедлайне. N часов — вниз; < 1 ч — «меньше часа»; ровно 1 ч — единственное число.
 const A4 = {
@@ -203,7 +203,8 @@ function createSpotApi({ url, token, timeoutMs = 5000 }, fetchImpl = (...a) => f
       let j = null; try { j = await r.json(); } catch { /* не JSON */ }
       if (!r.ok || !j || j.ok === false) throw new Error(`mc-status ${r.status}`);
       return { registered: Boolean(j.registered), eventId: j.eventId || null, claimed: tri(j.claimed), unsub: Boolean(j.unsub), closesAt: j.closesAt || null,
-        booked: tri(j.booked), emailOptOut: j.emailOptOut === true, marketing: j.marketing === false ? false : null, giftDeadline: j.giftDeadline || null,
+        booked: tri(j.booked), emailOptOut: j.emailOptOut === true, marketing: j.marketing === false ? false : null,
+        giftDeadline: Object.prototype.hasOwnProperty.call(j, 'giftDeadline') ? (j.giftDeadline || null) : undefined, // null — дедлайна нет; undefined — поля нет
         offerUrl: j.offerUrl || null,
         // для восстановления, если /mc/spot/registered не дошёл
         name: j.name || null, lang: j.lang || null, galleryUrl: j.galleryUrl || null, giftUrl: j.giftUrl || null, regAt: j.regAt || null };
@@ -270,7 +271,13 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     return { ...base(true), dir: 'forward', windowEndMs: Math.min(winEnd(lastIso), dayEnd) };
   };
   // дедлайн подарка ₪50 для гостя из Instagram: giftDeadline из Spot или T_reg + 24 ч
-  const deadlineOf = (row) => { const d = Date.parse(row.gift_deadline || ''); return Number.isFinite(d) ? d : Date.parse(row.reg_at) + S.giftHours * HOUR; };
+  // дедлайн подарка: giftDeadline из Spot; поле было и равно null → дедлайна нет (гость обычного QR) → null;
+  // поля не было вовсе → T_reg + 24 ч
+  const deadlineOf = (row) => {
+    if (row.no_deadline) return null;
+    const d = Date.parse(row.gift_deadline || '');
+    return Number.isFinite(d) ? d : Date.parse(row.reg_at) + S.giftHours * HOUR;
+  };
 
   async function tg(html) {
     if (!notifier || !notifier.send) return;
@@ -313,7 +320,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     if (!S.introUrl) log('info', 'A1i: MC_SPOT_INTRO_URL не задан — знакомство не планируем', ctx(m.id));
     else {
       const desired = t + S.introMin * MIN;
-      a1i = plan(keyFor(row, 'A1i'), m.id, 'A1i', desired, slotFor(desired, { ...visitOpts(row, iso(t)), floorMs: t }), { onlyNew: true });
+      a1i = plan(keyFor(row, 'A1i'), m.id, 'A1i', desired, slotFor(desired, { ...visitOpts(row, iso(t)), floorMs: t, ...(row.reg_at ? { e1: bounds(row) } : {}) }), { onlyNew: true });
     }
     planRec(row, t);
     log('info', 'Spot scan: spot_ig записан', ctx(m.id));
@@ -335,7 +342,8 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     if (!Number.isFinite(r) || (Number.isFinite(v) && r <= v - 10 * MIN)) return false;
     log('warn', `${why}: регистрация найдена только через mc-status — восстанавливаем`, ctx(row.mc));
     onRegistered({ mc: row.mc, eventId: st.eventId, name: st.name, lang: st.lang, galleryUrl: st.galleryUrl, giftUrl: st.giftUrl, closesAt: st.closesAt, regAt: st.regAt,
-      emailOptOut: Boolean(st.emailOptOut || st.unsub), marketing: st.marketing, giftDeadline: st.giftDeadline, offerUrl: st.offerUrl });
+      emailOptOut: Boolean(st.emailOptOut || st.unsub), marketing: st.marketing, offerUrl: st.offerUrl,
+      ...(st.giftDeadline !== undefined ? { giftDeadline: st.giftDeadline } : {}) });
     return true;
   }
 
@@ -364,7 +372,8 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       mc, reg_at: isoOr(b.regAt, iso()), event_id: eventId, name: String(b.name || '').trim().slice(0, 80) || null,
       lang: langOf(String(b.lang || '').toLowerCase().slice(0, 2)), gallery_url: url(b.galleryUrl), gift_url: url(b.giftUrl),
       closes_at: isoOr(b.closesAt, null), opt: b.emailOptOut ? 1 : 0, marketing: b.marketing === false ? 0 : 1,
-      gift_deadline: isoOr(b.giftDeadline, null), offer_url: url(b.offerUrl), now: iso(),
+      gift_deadline: isoOr(b.giftDeadline, null), no_deadline: Object.prototype.hasOwnProperty.call(b, 'giftDeadline') && b.giftDeadline === null ? 1 : 0,
+      offer_url: url(b.offerUrl), now: iso(),
     });
     const dup = Boolean(before && before.reg_at && (before.event_id || null) === eventId);
     const row = q.spotGet.get(mc);
@@ -374,7 +383,8 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     const a3 = planA3(row, { onlyNew: true });
     const a4 = dup ? q.jobGet.get(keyFor(row, 'A4')) : planA4(row);
     const out = (j) => (j ? { status: j.status, at: j.send_at, reason: j.reason } : null);
-    return { status: 200, json: { ok: true, duplicate: dup, deadline: iso(deadlineOf(row)), A3: out(a3), A4: out(a4) } };
+    const dl = deadlineOf(row);
+    return { status: 200, json: { ok: true, duplicate: dup, deadline: dl == null ? null : iso(dl), A3: out(a3), A4: out(a4) } };
   }
 
   // A1i не ближе 30 мин к письму d0 (T_reg + 5 мин): перенос на d0 + 30 (в день визита до 22:00 и в окне), иначе пропуск
@@ -417,19 +427,23 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       lastA1iAt(row.mc) ? lastA1iAt(row.mc) + S.introGapMin * MIN : 0); // A1i ↔ A3 ≥ 30 мин
     const e1 = { ymd: e1Day(row), notBefore: S.e1A3 };
     const o = { ...base(false), floorMs: floor, windowEndMs: winEnd(row.last_at), e1: bounds(row, [e1]) };
+    // границы дня (e1), которыми выбран слот, сохраняются в meta: проверка при отправке берёт их же
+    const P = (d, x, b) => plan(key, row.mc, 'A3', d, x, { onlyNew, meta: { e1: b } });
     const regDay = ymd(reg);
     for (const dir of ['forward', 'back']) {
       const x = slotFor(desired, { ...o, dir });
-      if (x.at != null && ymd(x.at) === regDay) return plan(key, row.mc, 'A3', desired, x, { onlyNew });
+      if (x.at != null && ymd(x.at) === regDay) return P(desired, x, o.e1);
     }
     const nextDay = T.addDays(regDay, 1);
     const want = T.localToUtc(nextDay, ...S.e1A3.split(':').map(Number), tz).getTime();
     const e1t = e1At(row);
-    let r = slotFor(want, { ...o, e1: bounds(row, [{ ymd: nextDay, notBefore: S.e1A3 }, e1]), floorMs: Math.max(floor, e1t + S.e1GapMin * MIN) });
-    if (r.at != null) return plan(key, row.mc, 'A3', want, { ...r, how: `next day (${r.how})` }, { onlyNew });
+    const bNext = bounds(row, [{ ymd: nextDay, notBefore: S.e1A3 }, e1]);
+    let r = slotFor(want, { ...o, e1: bNext, floorMs: Math.max(floor, e1t + S.e1GapMin * MIN) });
+    if (r.at != null) return P(want, { ...r, how: `next day (${r.how})` }, bNext);
     const w2 = e1t + S.e1LastMin * MIN;
-    const r2 = slotFor(w2, { ...o, dir: 'forward', e1: bounds(row), floorMs: Math.max(floor, w2) });
-    if (r2.at != null && ymd(r2.at) === e1.ymd) return plan(key, row.mc, 'A3', w2, { ...r2, how: 'e1 day (last attempt)' }, { onlyNew });
+    const bLast = bounds(row, [{ ymd: e1.ymd, notBefore: T.timeHM(iso(w2), tz) }]); // день e1 — с e1 + 60 мин (без «≥ 12:00»)
+    const r2 = slotFor(w2, { ...o, dir: 'forward', e1: bLast, floorMs: Math.max(floor, w2) });
+    if (r2.at != null && ymd(r2.at) === e1.ymd) return P(w2, { ...r2, how: 'e1 day (last attempt)' }, bLast);
     r = { skip: `${r.skip}; last attempt on e1 day (≥ e1 + ${S.e1LastMin} min) does not fit either` };
     return plan(key, row.mc, 'A3', desired, r, { onlyNew });
   }
@@ -461,6 +475,11 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     const a3 = q.jobGet.get(keyFor(row, 'A3'));
     if (!a3 || !['scheduled', 'sending', 'sent', ...(mode() === 'dry' ? ['dry'] : [])].includes(a3.status)) return plan(key, row.mc, 'A4', now(), { skip: `A3 not planned (${a3 ? a3.status : 'none'})` });
     const a3At = Date.parse(a3.sent_at || a3.send_at);
+    if (deadlineOf(row) == null) { // нет дедлайна (обычный QR) — только A4g, если гость окажется claimed/booked
+      const g0 = a4Slot(row, a3At, false);
+      if (g0.res.at != null) g0.res.how = `A4g slot (${g0.res.how}; no gift deadline)`;
+      return plan(key, row.mc, 'A4', g0.desired, g0.res);
+    }
     const d = a4Slot(row, a3At, true);
     if (d.res.at != null) return plan(key, row.mc, 'A4', d.desired, d.res);
     // напоминание о дедлайне не помещается — слот по правилам A4g (гость может забрать подарок или записаться);
@@ -591,7 +610,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     if (j.step === 'A1i') {
       if (!S.introUrl) return done(j, 'skipped', 'MC_SPOT_INTRO_URL not set');
       if (humanActive(key)) return done(j, 'cancelled', 'handoff / Vlad is handling this chat');
-      const vo = visitOpts(row, row.last_at);
+      const vo = { ...visitOpts(row, row.last_at), ...(row.reg_at ? { e1: bounds(row) } : {}) }; // письма цепочки прошлой регистрации — +45 мин
       const g = gate(vo); if (g) return g;
       // A3 уже ушёл или стоит ближе 30 мин — знакомство не шлём
       const a3 = row.reg_at ? q.jobGet.get(keyFor(row, 'A3')) : null;
@@ -612,7 +631,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     const deadline = deadlineOf(row);
     let a3 = null; let o;
     if (j.step === 'A3') {
-      o = { ...base(false), windowEndMs: wEnd, e1: bounds(row, [{ ymd: e1Day(row), notBefore: S.e1A3 }]) };
+      o = { ...base(false), windowEndMs: wEnd, e1: Array.isArray(meta.e1) ? meta.e1 : bounds(row, [{ ymd: e1Day(row), notBefore: S.e1A3 }]) }; // те же границы, что выбрал planA3
       // любой перенос A3 — через planA3 (тот же дедлайн): сейчас нельзя, пауза 3 ч, гость писал < 30 мин назад
       const now0 = slotFor(now(), { ...o, dir: 'forward', floorMs: now() });
       if (now0.skip || now0.at > now() + MIN) return replanA3(row, 'not an allowed time now');
@@ -654,7 +673,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     const closes = st.closesAt || row.closes_at;
     const galleryClosed = closes && Date.parse(closes) <= now();
     const fmt = (t) => T.timeHM(iso(t), tz);
-    const tomorrow = ymd(deadline) !== ymd(now());
+    const tomorrow = deadline != null && ymd(deadline) !== ymd(now());
     j.variant = st.claimed === true ? 'claimed' : st.claimed === false ? 'not_claimed' : 'claimed_unknown';
 
     if (j.step === 'A3') {
@@ -665,14 +684,15 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       const btns = [];
       const gal = row.gallery_url && withParam(row.gallery_url, 'c', 'dm-a3');
       if (gal) btns.push({ caption: t.gallery, url: gal });
-      const pastDeadline = now() >= deadline;
+      const pastDeadline = deadline != null && now() >= deadline;
       const gift = st.claimed !== true && !optOut && !pastDeadline;
       if (gift) btns.push({ caption: t.gift, url: (row.gift_url && withParam(row.gift_url, 'c', 'dm-a3')) || GIFT_FALLBACK('dm-a3') });
       if (!btns.length) return done(j, 'skipped', 'no links (no galleryUrl, gift not offered)');
       if (optOut) j.variant += '+optout'; else if (pastDeadline) j.variant += '+past_deadline';
-      let text = gift ? `${t.l1(name, date)}\n${t.l2(until(lang, fmt(deadline), tomorrow))}` : t.l1(name, date);
+      // без дедлайна (обычный QR) — вторая строка без «24 ч» (раздел 3 спецификации)
+      let text = gift ? `${t.l1(name, date)}\n${deadline == null ? t.l2small : t.l2(until(lang, fmt(deadline), tomorrow))}` : t.l1(name, date);
       if (lang === 'he') text = rtlLines(text);
-      const r = await deliver(j, key, text, btns, gift ? 'spot gallery + gift (24 h)' : 'spot gallery');
+      const r = await deliver(j, key, text, btns, gift ? (deadline == null ? 'spot gallery + gift' : 'spot gallery + gift (24 h)') : 'spot gallery');
       if ((r === 'sent' || r === 'dry') && !optOut) planA4(q.spotGet.get(j.mc)); // A4 / A4g — от фактического A3
       return r;
     }
@@ -686,6 +706,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       const offer = st.offerUrl || row.offer_url;
       return deliver(j, key, gtext, [{ caption: A4G.btn[lang], url: (offer && withParam(offer, 'c', 'dm-a4g')) || OFFER_FALLBACK }], 'gift card offer (A4g)');
     }
+    if (deadline == null) return done(j, 'skipped', 'no gift deadline (regular QR) and not claimed/booked — no A4');
     if (now() > deadline - S.a4DeadlineMarginMin * MIN) return done(j, 'skipped', 'gift deadline passed / too close and not claimed — no A4');
     if (galleryClosed) return done(j, 'skipped', 'gallery already closed');
     if (st.booked == null) log('info', 'A4: бронь — not checked (mc-status booked=null)', ctx(j.mc));

@@ -225,6 +225,14 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
         await tg(`⏸ <b>Story coins NOT awarded</b> (Spot guest, ${why})\n${who(meta, key)}`);
         return reply(key, T.storyThanks[nameLang](), 'story thanks (Spot guest, coins off)');
       }
+      // лимит 30 дней по аккаунту (в том числе прошлые начисления Spot) — до вызова Spot
+      const b0 = storyBlocked(key, null);
+      if (b0) {
+        q.coinsAdd.run(iso(), key, null, 'story', 0, 'refused', null);
+        log('info', 'ManyChat story (гость Spot): лимит 30 дней по аккаунту — Spot не вызываем', { phone: key });
+        await tg(`⛔ <b>${DESCR.story} refused (30 days)</b> — Spot guest, last bonus ${esc(String(b0.at).slice(0, 10))}\n${who(meta, key)}`);
+        return reply(key, T.storyThanks[nameLang](), 'story thanks (Spot guest, 30 days)');
+      }
       let r = null; let err = null;
       if (!spotStory) err = new Error('Spot story API not configured');
       else { try { r = await spotStory(mcId(key)); } catch (e) { err = e; } }
@@ -257,6 +265,12 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
       await tg(`⛔ <b>${DESCR.story} refused</b> — last bonus ${esc(String(blocked.at).slice(0, 10))} (limit 1 per ${C.storyDays} days)\n${who(meta, key)}`);
       q.coinsAdd.run(iso(), key, email, 'story', 0, 'refused', null);
       return reply(key, T.storyThanks[nameLang](), 'story thanks');
+    }
+    // MC_COINS не on — «спасибо» без вопроса о почте и без обещания коинов
+    if (!on()) {
+      log('info', 'ManyChat story: MC_COINS=off — только спасибо', { phone: key });
+      await tg(`⏸ <b>${DESCR.story} NOT awarded</b> (MC_COINS=off)\n${who(meta, key)}${email ? `\nEmail: <code>${esc(email)}</code>` : ''}\nAward manually in Wix Loyalty if needed.`);
+      return reply(key, T.storyThanks[nameLang](), 'story thanks (coins off)');
     }
     if (!email) {
       setPending(key, { story: iso(), lang: scriptLang(`${meta.firstName || ''} ${meta.lastName || ''}`) });
