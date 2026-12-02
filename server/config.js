@@ -100,6 +100,7 @@ function loadConfig(env = process.env) {
         a2nMin: Number(env.MC_SPOT_A2N_MIN || 30),                 // A2n: T_click + 30 мин
         a3Hours: Number(env.MC_SPOT_A3_HOURS || 4),                // A3: T_reg + 4 ч
         a3MinHours: Number(env.MC_SPOT_A3_MIN_HOURS || 1),         // A3 не раньше T_reg + 1 ч
+        a3FriMin: Number(env.MC_SPOT_A3_FRI_MIN || 30),            // в пятницу — не раньше T_reg + 30 мин
         a4BeforeEndMin: Number(env.MC_SPOT_A4_BEFORE_END_MIN || 45), // A4: как можно позже — windowEnd − 45 мин (ближайшее разрешённое раньше)
         gapHours: Number(env.MC_SPOT_GAP_HOURS || 3),              // A4 ≥ A3 + 3 ч
         marginMin: Number(env.MC_SPOT_WINDOW_MARGIN_MIN || 30),    // окно = T_last + 24 ч − 30 мин

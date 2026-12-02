@@ -111,14 +111,15 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, onFo
   }
 
   function onFollow(key, meta) {
-    const w = welcome(meta);
     const done = q.coinsFollowByKey.get(key);
-    if (done) log('info', 'ManyChat follow: бонус за подписку этому аккаунту уже был — ждать email не будем', { phone: key });
-    else setPending(key, { ...getPending(key), follow: iso(), lang: w.detected ? w.lang : null });
+    // аккаунт уже получил бонус за подписку (отписался и подписался снова) — приветствие с подарком не шлём
+    if (done) { log('info', 'ManyChat follow: бонус за подписку этому аккаунту уже был — приветствие не шлём', { phone: key }); return { welcome: '', skip: true }; }
+    const w = welcome(meta);
+    setPending(key, { ...getPending(key), follow: iso(), lang: w.detected ? w.lang : null });
     q.msgAdd.run(key, iso(), 'out', 'mc_welcome', w.text);
     log('info', `ManyChat follow: приветствие ${w.detected ? w.lang : 'he+en (язык не определён)'}`, { phone: key });
     // TODO: язык по постам профиля через Instagram Business Discovery API — не сейчас (решение Влада 2.12)
-    return { welcome: w.text, lang: w.detected ? w.lang : 'he' };
+    return { welcome: w.text, lang: w.detected ? w.lang : 'he', skip: false };
   }
 
   // ---------- начисление ----------

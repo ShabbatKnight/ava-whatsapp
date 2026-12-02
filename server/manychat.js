@@ -24,7 +24,7 @@ function clean(v, max = 200) {
 function parseInbound(body) {
   if (!body || typeof body !== 'object') return null;
   const id = clean(body.subscriber_id ?? body.contact_id ?? body.user_id ?? body.id, 30);
-  if (!/^\d{1,25}$/.test(id)) return null;
+  if (!/^\d{1,20}$/.test(id)) return null; // как validMc в mcSpot.js
   const ch = clean(body.channel, 20).toLowerCase();
   const channel = ch.startsWith('fb') || ch.startsWith('facebook') || ch === 'messenger' ? 'facebook' : 'instagram';
   const text = clean(body.text, 2000) || clean(body.last_input_text, 2000);

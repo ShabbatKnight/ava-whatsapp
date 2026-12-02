@@ -467,6 +467,8 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     let spotRes = null;
     try { spotRes = spot.onInbound(key, m.text); } catch (e) { log('error', `Spot: ${e.message}`, ctx); }
     if (spotRes && spotRes.done) spotRes.done.catch(() => {});
+    // ответ на предложение времени (A4 / A3+) — только черновик Владу, даже при MC_AI=auto
+    if (spotRes && spotRes.forceDraft) q.kvSet.run(`mcforcedraft:${key}`, iso(now() + 2 * 3600e3));
     const bonus = coins.onInbound(key, m.text, meta);
     if (bonus && !bonus.toAi) {
       const id = q.inboxAdd.run(iso(), key, m.text, null, 'coins').lastInsertRowid;
@@ -617,8 +619,12 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     const ids = rows.map((r) => r.id);
     const mark = (status, draft, note) => { for (const id of ids) q.inboxSet.run(status, draft, note, id); };
     const texts = rows.map((r) => r.text || '[вложение без текста]');
-    const mode = aiModeFor(phone);
+    let mode = aiModeFor(phone);
     const mc = isMcKey(phone);
+    if (mc && mode === 'on') {
+      const fd = (q.kvGet.get(`mcforcedraft:${phone}`) || {}).v;
+      if (fd && Date.parse(fd) > now()) { mode = 'draft'; q.kvSet.run(`mcforcedraft:${phone}`, ''); log('info', 'ответ на предложение времени Spot — только черновик', { phone }); }
+    }
     if (mode === 'off') { mark('human', null, 'ИИ выключен'); return 'off'; }
     if (humanActive(phone)) { mark('human', null, mc ? `Влад ведёт диалог (ответ/передача за последние ${cfg.HUMAN_SILENCE_HOURS} ч)` : `Влад отвечал из приложения за последние ${cfg.HUMAN_SILENCE_HOURS} ч`); return 'human'; }
 

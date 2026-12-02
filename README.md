@@ -293,10 +293,12 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 
 **Б. «Say hi to new followers» → Flow Builder.** Automations → «Say hi to new followers» (сейчас остановлена) → ⋯ → Switch to Flow Builder. По документации ManyChat Follow to DM настраивается как Quick Automation (задержка, Opening DM с кнопкой, follow-up); про действия до первого сообщения документация молчит — проверить в редакторе:
 
-- *Схема 1 (основная, если редактор даёт поставить Actions перед Opening DM).* Стартовый шаг → блок **Actions → External Request**: POST `https://ava-whatsapp-production.up.railway.app/mc/follow`; Headers `X-AVA-Key` = `MC_SECRET`; Body — **Full Contact Data**; вкладка **Response mapping**: JSONPath `$.welcome` → поле `ava_welcome`. Затем **Condition**: `ava_welcome` is not empty → Opening DM с текстом `{{ava_welcome}}` (кнопку, если ManyChat требует, — «🎁» или «Hi»); ветка «иначе» → Opening DM со статичным текстом HE (текст ниже). Test Request на своём контакте → 200 и текст в поле.
-- *Схема 2 (если перед Opening DM действий поставить нельзя или `{{ava_welcome}}` в нём не подставляется).* Opening DM — статичный текст HE + строка на английском (ниже). Сразу **после** сообщения — блок Actions → External Request на `/mc/follow` (те же Headers и Body, Response mapping пустой): сервер пометит «ждём email». Русскоязычные получат иврит; ответ на почту придёт уже на их языке.
+Схема (единственная, 0.8.0):
+1. **Actions → Set User Field** `ava_welcome` = пусто (чтобы не осталось значение прошлого раза). Поле `ava_skip` (Text или Boolean) создать так же.
+2. **Actions → External Request**: POST `https://ava-whatsapp-production.up.railway.app/mc/follow`; Headers `X-AVA-Key` = `MC_SECRET`; Body — **Full Contact Data**; **Response mapping**: `$.welcome` → `ava_welcome`, `$.skip` → `ava_skip`. Сервер всегда отвечает `{welcome, lang, skip}`; `skip: true` и пустой `welcome` — гостю Spot (spot_ig < 7 дней) и аккаунту, уже получившему бонус за подписку.
+3. **Condition**: `ava_skip` ≠ true **И** `ava_welcome` не пусто → **Send Message** `{{ava_welcome}}`. Иначе — ничего не слать (ветки со статичным текстом нет: если сервер недоступен, лучше промолчать, чем прислать подарок гостю Spot).
 
-Статичный текст (HE + строка, B1 с 0.8.0): «היי! תודה על המעקב אחרי AVA 🤍 יש לכם ₪25 מתנה לסשן הצילום הראשון. כתבו לנו כאן את המייל שלכם — נוסיף מיד ₪5, ועוד ₪20 אחרי הרשמה קצרה באתר.» + пустая строка + «Prefer English or Russian? Just reply in your language 🙂».
+**Подавление — только на сервере.** Тег `spot_ig` в ManyChat ставится для аналитики, в условия «Say hi» его не добавлять: сервер сам знает, кто сканировал Spot (запись скана — в любом режиме `MC_SPOT`, даже off).
 
 Важно: Meta позволяет одно сообщение новому подписчику (раз в неделю на человека, только тем, кто ещё не писал в директ); старые кнопки FAQ / Portfolio / Receive AVA Coins убрать — почту клиент пишет текстом, его ответ ловит Default Reply. Если ManyChat не даёт убрать кнопку — оставить одну безобидную («🎁»), после нажатия — сообщение «Напишите почту ответом».
 
@@ -319,11 +321,30 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 - Ключи «раз на гостя»: A1n/A2n — `spot:<mc>:<день скана>:<шаг>` (на визит), A3/A4 — `spot:<mc>:<eventId>:<шаг>` (на событие): новый визит в другое событие проходит воронку заново. Просроченное больше 30 мин (A1n/A2n) / 2 ч (A3/A4) не досылается.
 - Пропуски пишутся в `mc_jobs.reason`. STOP/הסר/стоп и передача Владу отменяют A3/A4/B3. Перед A3/A4 — `GET ${SPOT_URL}/api/spot/mc-status?mc=` (Bearer `WA_INTERNAL_TOKEN`): не зарегистрирован / отписан — пропуск; `claimed` выбирает вариант; `booked` — см. выше; ошибка — повтор через 10 мин, пока открыто окно. Ответ на A4 или A3+ → Telegram «Spot guest replied to slot offer».
 
+**Раунд 2 (ревью).**
+- A3: если в тот же день A3 ставится, но A4 по правилам не помещается — A3 уходит как **A3+** (с вопросом) в тот же день, A4 нет. В пятницу нижняя граница A3 = T_reg + 30 мин (`MC_SPOT_A3_FRI_MIN`), в остальные дни — 1 ч.
+- **День e1** — как в spotChain (формула повторена, другой репозиторий): первое разрешённое время (10–20, без шаббата) ≥ max(день события + 1 в 10:00, T_reg + 12 ч); от него — «A3 ≥ 12:00» и «A4 ≥ 10:30» в этот день. Функция `e1DayFor`, тест «М6».
+- `emailOptOut` (или `unsub` в mc-status) → A3 только с кнопкой галереи (без строки и кнопки подарка), A4 и вопрос не шлём.
+- Повтор `/mc/spot/registered` того же `eventId` не перезаписывает имя, язык, ссылки (первая регистрация побеждает); другое имя → `name_conflict`, тексты без имени. Новое событие — данные заменяются.
+- Перед любой отправкой: просрочка > 30 мин (A1n/A2n) / 2 ч (A3/A4/B3) — не досылаем; сейчас нельзя (ночь, шаббат) — перенос на ближайшее разрешённое в окне, нет — пропуск. Повтор после недоступного Spot — тоже через `slotFor(dir:'forward')` до конца окна.
+- Если перед A1n/A2n mc-status говорит `registered` (новое событие), а `/mc/spot/registered` не приходил — данные (eventId, regAt, name, lang, galleryUrl, giftUrl, closesAt) берутся из mc-status, A3/A4 планируются как обычно.
+- Ответ на A4 или A3+ → Telegram (язык гостя, «Window closes HH:MM (Israel)», ссылка записи `SITE_URL/<lang>/book-online`) и **только черновик** Владу, даже при `MC_AI=auto` (флаг `mcforcedraft:` на 2 ч, на один пакет сообщений). При `MC_AI=off` — как обычно (без ИИ).
+- Иврит: строка, начинающаяся с латиницы/имени, получает U+200F; латинское имя в нижнем регистре пишется с заглавной. A1n/A2n (HE + EN) — без RLM.
+- `parseInbound`: id до 20 цифр (как `mc` у Spot).
+- **Quick reply «כן 🙂» к A4/A3+ не сделан:** по документации ManyChat Dynamic Block (раздел каналов) для Instagram быстрые ответы — только типов `content`/`node`/`flow`, `dynamic_block_callback` для Instagram не указан. Вариант на будущее — quick reply `flow` на флоу ManyChat, который вызывает External Request (нужен Flow ID, делается руками).
+
+**Решения (оставлены как есть).**
+- `claimed: null` (ошибка Wix на стороне Spot) → A3 со строкой подарка, A4 — вариант «ещё не получил».
+- DATE = локальная дата `closesAt − 1 мин`; `{name}` — первое слово имени из формы.
+- Брони Wix перед A4 сервис сам не ищет (нет почты гостя) — полагается на `booked` из mc-status; `null` → «not checked» в журнале.
+- B3 ставится только после реального начисления за подписку; метка Wix — при любой обработке подписки с найденным контактом.
+- Тексты B2 из 0.7.0 (с подписью «AVA») не менялись.
+
 **Отправка.** ManyChat `sendContent` v2: `messages:[{type:'text', text, buttons:[{type:'url', caption, url}]}]`, `content.type:'instagram'`; до 3 кнопок, подпись ≤ 20 символов. В историю чата — как исходящее (`source='spot'`). Ответ на A4 → Telegram «💬 Spot guest replied to slot offer» (один раз), сообщение идёт в обычный ИИ-черновик.
 
 **Воронка B.** `/mc/follow` для контакта с записью spot_ig моложе `MC_SPOT_IG_DAYS`=7 → `{"welcome":"","skip":true}`, ожидание email не ставится. B2: после начисления — метка Wix `Source: Instagram follow` (`POST /contacts/v4/labels` Find or Create → `POST /contacts/v4/contacts/{id}/labels`; ошибка не ломает начисление; ключу нужны Manage Contact Labels). B3 (под `MC_COINS=on`): перед отправкой `POST /members/v1/members/query` `{query:{filter:{loginEmail}}, fieldsets:['FULL']}` — участник → не шлём; запрос не удался (нет права Read Members) → не шлём.
 
-**Переменные.** `MC_SPOT`, `SPOT_URL` (`https://spot.anivea.com`), `MC_SPOT_SIGN_CODE` (ICSV2HTT), `MC_SPOT_SIGN_BASE`, `MC_SPOT_A1N_MIN`, `MC_SPOT_A2N_MIN`, `MC_SPOT_A3_HOURS`, `MC_SPOT_A3_MIN_HOURS`, `MC_SPOT_A4_BEFORE_END_MIN`, `MC_SPOT_GAP_HOURS`, `MC_SPOT_WINDOW_MARGIN_MIN`, `MC_SPOT_HOURS`, `MC_SPOT_VISIT_HOURS`, `MC_SPOT_E1_A3`, `MC_SPOT_E1_A4`, `MC_SPOT_IG_DAYS`, `MC_SPOT_STATUS_RETRY_MIN`, `MC_B3_HOURS`, `MC_FOLLOW_LABEL`. `/health` → `mcSpot: { mode, statusApi, last30d: { scans, clicks, registered, repliedA4, stopped, jobs } }`.
+**Переменные.** `MC_SPOT`, `SPOT_URL` (`https://spot.anivea.com`), `MC_SPOT_SIGN_CODE` (ICSV2HTT), `MC_SPOT_SIGN_BASE`, `MC_SPOT_A1N_MIN`, `MC_SPOT_A2N_MIN`, `MC_SPOT_A3_HOURS`, `MC_SPOT_A3_MIN_HOURS`, `MC_SPOT_A3_FRI_MIN`, `MC_SPOT_A4_BEFORE_END_MIN`, `MC_SPOT_GAP_HOURS`, `MC_SPOT_WINDOW_MARGIN_MIN`, `MC_SPOT_HOURS`, `MC_SPOT_VISIT_HOURS`, `MC_SPOT_E1_A3`, `MC_SPOT_E1_A4`, `MC_SPOT_IG_DAYS`, `MC_SPOT_STATUS_RETRY_MIN`, `MC_B3_HOURS`, `MC_FOLLOW_LABEL`. `/health` → `mcSpot: { mode, statusApi, last30d: { scans, clicks, registered, repliedA4, stopped, jobs } }`.
 
 ## Смена провайдера
 

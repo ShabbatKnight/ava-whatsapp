@@ -76,7 +76,7 @@ CREATE INDEX IF NOT EXISTS learned_rules_status ON learned_rules(status, id);
 CREATE TABLE IF NOT EXISTS mc_spot (
   mc TEXT PRIMARY KEY, scan_at TEXT, click_at TEXT, last_at TEXT, reg_at TEXT,
   event_id TEXT, name TEXT, lang TEXT, gallery_url TEXT, gift_url TEXT, closes_at TEXT, email_opt_out INTEGER DEFAULT 0,
-  stopped_at TEXT, stop_reason TEXT, replied_a4_at TEXT, updated_at TEXT NOT NULL
+  stopped_at TEXT, stop_reason TEXT, replied_a4_at TEXT, name_conflict INTEGER DEFAULT 0, updated_at TEXT NOT NULL
 );
 -- серверные сообщения воронок A (A1n, A2n, A3, A4) и B (B3). key UNIQUE (spot:<mc>:<step> / follow:<mc>:B3) — раз на гостя;
 -- status: scheduled | sending | sent | dry | skipped | cancelled | failed. sending ставится ДО отправки.
@@ -92,6 +92,9 @@ CREATE TABLE IF NOT EXISTS links (
   clicks INTEGER DEFAULT 0, last_click_at TEXT, last_target TEXT
 );
 `);
+
+  // миграция: колонка name_conflict (базы, созданные ранними сборками 0.8.0)
+  if (!db.prepare('PRAGMA table_info(mc_spot)').all().some((c) => c.name === 'name_conflict')) db.exec('ALTER TABLE mc_spot ADD COLUMN name_conflict INTEGER DEFAULT 0');
 
   const q = {
     insertSend: db.prepare(`INSERT OR IGNORE INTO sends (key,kind,ref,phone,lang,template,params,button,meta,status,send_at,created_at,updated_at)
@@ -171,11 +174,18 @@ CREATE TABLE IF NOT EXISTS links (
     spotReg: db.prepare(`INSERT INTO mc_spot (mc,reg_at,event_id,name,lang,gallery_url,gift_url,closes_at,email_opt_out,updated_at)
       VALUES (@mc,@reg_at,@event_id,@name,@lang,@gallery_url,@gift_url,@closes_at,@opt,@now)
       ON CONFLICT(mc) DO UPDATE SET
-        reg_at=CASE WHEN event_id IS @event_id THEN COALESCE(reg_at,@reg_at) ELSE @reg_at END,
+        -- то же событие (повтор формы): первая регистрация побеждает; другое имя → name_conflict (тексты без имени)
+        name_conflict=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id
+          THEN (CASE WHEN name IS NOT NULL AND @name IS NOT NULL AND lower(trim(name))<>lower(trim(@name)) THEN 1 ELSE name_conflict END) ELSE 0 END,
+        name=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN COALESCE(name,@name) ELSE @name END,
+        lang=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN COALESCE(lang,@lang) ELSE @lang END,
+        gallery_url=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN COALESCE(gallery_url,@gallery_url) ELSE @gallery_url END,
+        gift_url=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN COALESCE(gift_url,@gift_url) ELSE @gift_url END,
+        closes_at=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN COALESCE(closes_at,@closes_at) ELSE @closes_at END,
+        email_opt_out=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN MAX(email_opt_out,@opt) ELSE @opt END,
         replied_a4_at=CASE WHEN event_id IS @event_id THEN replied_a4_at ELSE NULL END,
-        event_id=@event_id, name=COALESCE(@name,name), lang=@lang,
-        gallery_url=COALESCE(@gallery_url,gallery_url), gift_url=COALESCE(@gift_url,gift_url), closes_at=COALESCE(@closes_at,closes_at),
-        email_opt_out=@opt, updated_at=@now`),
+        reg_at=CASE WHEN event_id IS @event_id THEN COALESCE(reg_at,@reg_at) ELSE @reg_at END,
+        event_id=@event_id, updated_at=@now`),
     spotStop: db.prepare('UPDATE mc_spot SET stopped_at=COALESCE(stopped_at,?), stop_reason=COALESCE(stop_reason,?), updated_at=? WHERE mc=?'),
     spotReplied: db.prepare('UPDATE mc_spot SET replied_a4_at=?, updated_at=? WHERE mc=? AND replied_a4_at IS NULL'),
     spotCounts: db.prepare(`SELECT COUNT(scan_at) scans, COUNT(click_at) clicks, COUNT(reg_at) registered, COUNT(replied_a4_at) repliedA4,
