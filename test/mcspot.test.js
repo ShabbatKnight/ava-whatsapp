@@ -485,12 +485,13 @@ async function visit(s, regLocalIsoZ, o = {}) {
   return s.service.handleSpotRegistered(reg({ regAt: new Date(r).toISOString(), ...o }));
 }
 
-test('сценарий: регистрация вс 12:00 → A3 16:00, A4 вс 19:59 (пн до e1 + 45 = 10:45 нельзя → раньше)', async () => {
+test('сценарий: регистрация вс 12:00 → A3 вс 16:00, A4 пн 10:45 (не в день A3; ≤ windowEnd − 45 нельзя → самое раннее в окне)', async () => {
   const s = setup({}, '2026-12-06T09:00:00Z');
   await visit(s, '2026-12-06T10:00:00Z');
   assert.equal(job(s, 'A3').send_at, '2026-12-06T14:00:00.000Z');
-  // окно до пн 11:27 − 45 мин = 10:42, но в день e1 DM не раньше e1 (10:00) + 15 + 30 = 10:45 → ближайшее раньше: вс 19:59 (≥ A3 + 3 ч)
-  assert.equal(job(s, 'A4').send_at, '2026-12-06T17:59:00.000Z');
+  // окно до пн 11:27: желаемо ≤ 10:42, но в день e1 DM не раньше 10:45, а вс — день A3 → самое раннее допустимое: пн 10:45 (≤ 11:12)
+  assert.equal(job(s, 'A4').send_at, '2026-12-07T08:45:00.000Z');
+  assert.match(job(s, 'A4').reason, /earliest in window/);
 });
 
 test('сценарий: регистрация вс 17:00 → A3 19:59 (раньше, тот же день), A4 пн 15:42', async () => {
@@ -538,7 +539,7 @@ test('A4: booked === true → не отправляем, причина в жу�
   await visit(s, '2026-12-06T10:00:00Z');
   await at(s, '2026-12-06T14:00:00Z');
   s.S.st[ID] = { booked: true };
-  await at(s, '2026-12-06T17:59:00Z');
+  await at(s, '2026-12-07T08:45:00Z');
   assert.equal(job(s, 'A4').status, 'skipped'); assert.match(job(s, 'A4').reason, /booked/);
   assert.equal(s.MC.sends().length, 1);
 });
@@ -582,7 +583,7 @@ test('В2: Spot недоступен перед A3 в 19:59 → повтор н�
   const s = setup({}, '2026-12-06T09:00:00Z');
   await visit(s, '2026-12-06T15:00:00Z'); // вс 17:00 → A3 19:59
   s.S.fail = true;
-  await at(s, '2026-12-06T17:59:00Z');
+  await at(s, '2026-12-07T08:45:00Z');
   assert.equal(job(s, 'A3').status, 'scheduled'); assert.equal(job(s, 'A3').send_at, '2026-12-07T10:00:00.000Z');
   s.S.fail = false;
   await at(s, '2026-12-07T10:00:00Z');
@@ -635,7 +636,7 @@ test('В4: ответ на A4 — Telegram с языком, концом окн�
   const s = setup({ MC_AI: 'auto' }, '2026-12-06T09:00:00Z', { ai });
   await visit(s, '2026-12-06T10:00:00Z');
   await at(s, '2026-12-06T14:00:00Z');
-  await at(s, '2026-12-06T17:59:00Z');
+  await at(s, '2026-12-07T08:45:00Z');
   assert.equal(job(s, 'A4').status, 'sent');
   s.now.set('2026-12-07T09:00:00Z');
   await say(s, 'כן');
@@ -953,13 +954,13 @@ test('Р4-6: в on A4 требует реально отправленного A
   await at(s, '2026-12-06T14:00:00Z');
   assert.equal(job(s, 'A3').status, 'dry');
   s.cfg.MC.spot.mode = 'on'; // переключили на on между A3 и A4
-  await at(s, '2026-12-06T17:59:00Z');
+  await at(s, '2026-12-07T08:45:00Z');
   assert.equal(job(s, 'A4').status, 'skipped'); assert.match(job(s, 'A4').reason, /A3 not sent \(dry\)/);
 
   const d = setup({ MC_SPOT: 'dry' }, '2026-12-06T09:00:00Z');
   await visit(d, '2026-12-06T10:00:00Z');
   await at(d, '2026-12-06T14:00:00Z');
-  await at(d, '2026-12-06T17:59:00Z');
+  await at(d, '2026-12-07T08:45:00Z');
   assert.equal(job(d, 'A4').status, 'dry');
   d.now.set('2026-12-07T09:00:00Z');
   await say(d, 'כן');
@@ -1040,11 +1041,62 @@ test('Р5-4: Telegram — «Draft only» только в режиме черно
     const s = setup(env, '2026-12-06T09:00:00Z');
     await visit(s, '2026-12-06T10:00:00Z');
     await at(s, '2026-12-06T14:00:00Z');
-    await at(s, '2026-12-06T17:59:00Z');
-    s.now.set('2026-12-06T18:30:00Z'); await say(s, 'כן');
+    await at(s, '2026-12-07T08:45:00Z');
+    s.now.set('2026-12-07T09:00:00Z'); await say(s, 'כן');
     return s.N.tg.find((x) => /Spot guest replied/.test(x));
   };
   assert.match(await run({ MC_AI: 'off' }), /AI off — reply manually/);
   assert.match(await run({ MC_AI: 'draft' }), /Draft only \(no auto-reply\)/);
   assert.match(await run({ MC_AI: 'auto' }), /Draft only/);
 });
+
+// ---------- раунд 6: A4 никогда не в день A3, поиск в обе стороны внутри окна ----------
+async function visitAt(s, scanZ, clickZ, regZ, o = {}) {
+  s.now.set(scanZ); s.service.handleSpotScan(m());
+  s.now.set(clickZ); s.service.handleSpotClick(m());
+  s.now.set(regZ);
+  return s.service.handleSpotRegistered(reg({ regAt: regZ, ...o }));
+}
+
+test('Р6: рег вс 12:00, click 11:55 → A3 вс 16:00, A4 пн 10:45 (в интервале 10:45–11:10, не вечером вс)', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z');
+  assert.equal(job(s, 'A3').send_at, '2026-12-06T14:00:00.000Z');
+  const a4 = Date.parse(job(s, 'A4').send_at);
+  assert.ok(a4 >= Z('2026-12-07T08:45:00Z') && a4 <= Z('2026-12-07T09:10:00Z'), job(s, 'A4').send_at);
+  await at(s, '2026-12-06T14:00:00Z');
+  assert.equal(job(s, 'A4').send_at, '2026-12-07T08:45:00.000Z', 'после фактической отправки A3 — то же');
+});
+
+test('Р6: рег вс 17:00 → A3 вс 19:59, A4 пн 15:42 (позднее ≤ windowEnd − 45)', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T14:55:00Z', '2026-12-06T14:57:00Z', '2026-12-06T15:00:00Z');
+  assert.equal(job(s, 'A3').send_at, '2026-12-06T17:59:00.000Z');
+  assert.equal(job(s, 'A4').send_at, '2026-12-07T13:42:00.000Z');
+});
+
+test('Р6: рег вс 19:30 → A3+ пн 12:00, A4 нет', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T17:25:00Z', '2026-12-06T17:27:00Z', '2026-12-06T17:30:00Z');
+  assert.equal(job(s, 'A3').send_at, '2026-12-07T10:00:00.000Z'); assert.equal(JSON.parse(job(s, 'A3').meta).plus, true);
+  assert.equal(job(s, 'A4').status, 'skipped');
+});
+
+test('Р6: A4 не помещается в окно вне дня A3 → A3 в тот же день как A3+ (с вопросом), A4 нет', async () => {
+  const s = setup({}, '2026-12-06T06:50:00Z');
+  await visitAt(s, '2026-12-06T06:55:00Z', '2026-12-06T07:00:00Z', '2026-12-06T10:00:00Z'); // click вс 09:00 → окно до пн 08:30
+  assert.equal(job(s, 'A3').send_at, '2026-12-06T14:00:00.000Z');
+  assert.equal(JSON.parse(job(s, 'A3').meta).plus, true); assert.match(job(s, 'A3').reason, /A4 would not fit/);
+  assert.match(job(s, 'A4').reason, /A3\+ carries/);
+});
+
+test('Р6: перенос A4 сообщением гостя — те же правила, не в день отправленного A3', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z');
+  await at(s, '2026-12-06T14:00:00Z'); // A3 отправлен вс 16:00
+  s.now.set('2026-12-06T17:00:00Z'); await say(s, 'תודה רבה'); // вс 19:00 → окно до пн 18:30 → желаемо пн 17:45
+  assert.equal(job(s, 'A4').send_at, '2026-12-07T15:45:00.000Z');
+  // pure: если окно позволяет только вечер дня A3 и утро до границы — A4 пропуск, а не вс 19:59
+  assert.ok(T_ymd(job(s, 'A4').send_at) !== '2026-12-06');
+});
+function T_ymd(isoS) { return new Date(Date.parse(isoS) + 2 * H).toISOString().slice(0, 10); }

@@ -105,6 +105,7 @@ function loadConfig(env = process.env) {
         recoverMin: Number(env.MC_SPOT_RECOVER_MIN || 90),         // проверка регистрации через mc-status, если /registered не пришёл
         a3AfterInMin: Number(env.MC_SPOT_A3_AFTER_IN_MIN || 30),   // гость писал < 30 мин назад — A3 через 30 мин после его сообщения
         a4BeforeEndMin: Number(env.MC_SPOT_A4_BEFORE_END_MIN || 45), // A4: как можно позже — windowEnd − 45 мин (ближайшее разрешённое раньше)
+        a4EndMarginMin: Number(env.MC_SPOT_A4_END_MARGIN_MIN || 15), // A4 — не позже windowEnd − 15 мин
         gapHours: Number(env.MC_SPOT_GAP_HOURS || 3),              // A4 ≥ A3 + 3 ч
         marginMin: Number(env.MC_SPOT_WINDOW_MARGIN_MIN || 30),    // окно = T_last + 24 ч − 30 мин
         hours: env.MC_SPOT_HOURS || '10:00-20:00',                 // A3, A4, B3

@@ -369,8 +369,19 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
     { tz, batchMin: S.chainBatchMin, gapMin: S.chainGapMin, extra });
   // нижняя граница A3: T_reg + 1 ч; в пятницу (по Израилю) — T_reg + 30 мин (успеть до шаббата)
   const a3Floor = (reg) => reg + (T.parts(new Date(reg), tz).dow === 5 ? S.a3FriMin * MIN : S.a3MinHours * HOUR);
-  const a4Opts = (row, a3At) => ({ ...base(false), dir: 'back', floorMs: Math.max(now(), a3At + S.gapHours * HOUR), windowEndMs: winEnd(row.last_at), e1: bounds(row) });
   const a4Desired = (row) => winEnd(row.last_at) - S.a4BeforeEndMin * MIN;
+  // A4: интервал [max(now, A3 + 3 ч, границы дней писем, 10:00), windowEnd − 15 мин], часы и шаббат; никогда не в день A3.
+  // Берём самое позднее допустимое ≤ windowEnd − 45 мин, иначе — самое раннее допустимое в интервале.
+  const a4Opts = (row, a3At) => ({ ...base(false), floorMs: Math.max(now(), a3At + S.gapHours * HOUR), windowEndMs: winEnd(row.last_at) - S.a4EndMarginMin * MIN,
+    e1: bounds(row, [{ ymd: ymd(a3At), notBefore: '23:59' }]) }); // '23:59' — весь день A3 закрыт
+  function a4Slot(row, a3At) {
+    const o = a4Opts(row, a3At);
+    const back = slotFor(a4Desired(row), { ...o, dir: 'back' });
+    if (back.at != null) return back;
+    const fwd = slotFor(o.floorMs, { ...o, dir: 'forward' });
+    if (fwd.at != null) return { at: fwd.at, how: 'earliest in window (latest before windowEnd − 45 min not allowed)' };
+    return { skip: `${back.skip}; nothing allowed in [A3 + ${S.gapHours} h / chain bounds, windowEnd − ${S.a4EndMarginMin} min], not on A3 day` };
+  }
 
   // A3: T_reg + 4 ч в тот же календарный день (позже, иначе раньше, но ≥ нижней границы). Не выходит — «A3+»:
   // на следующий день не раньше 12:00, текст A3 + вопрос о времени; A4 тогда не планируется.
@@ -389,7 +400,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
       const x = slotFor(desired, { ...o, dir });
       if (x.at != null && ymd(x.at) === regDay) { r = x; break; }
     }
-    if (r && !noMail(row) && slotFor(a4Desired(row), a4Opts(row, r.at)).skip) { plus = true; r.how = `${r.how}; A3+ (A4 would not fit)`; }
+    if (r && !noMail(row) && a4Slot(row, r.at).skip) { plus = true; r.how = `${r.how}; A3+ (A4 would not fit)`; }
     if (!r) {
       const nextDay = T.addDays(regDay, 1);
       // A3+ — следующий день ≥ 12:00; если настоящий день e1 другой — и там ≥ 12:00 (A3+ не совпадает с e1)
@@ -423,7 +434,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
     if (noMail(row)) return plan(key, row.mc, 'A4', desired, { skip: 'email opt-out in Spot form — no A4' });
     if (a3 && parseMeta(a3).plus) return plan(key, row.mc, 'A4', desired, { skip: 'A3+ carries the slot question — no A4' });
     if (!a3 || !['scheduled', 'sending', 'sent', ...(mode() === 'dry' ? ['dry'] : [])].includes(a3.status)) return plan(key, row.mc, 'A4', desired, { skip: `A3 not planned (${a3 ? a3.status : 'none'})` });
-    const res = slotFor(desired, a4Opts(row, Date.parse(a3.sent_at || a3.send_at)));
+    const res = a4Slot(row, Date.parse(a3.sent_at || a3.send_at));
     if (res.skip) res.skip = `${res.skip} (A4 must be ≥ A3 + ${S.gapHours} h)`;
     return plan(key, row.mc, 'A4', desired, res);
   }
@@ -621,7 +632,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
       if (!a3 || !(a3.status === 'sent' || (mode() === 'dry' && a3.status === 'dry'))) return done(j, 'skipped', `A3 not sent (${a3 ? a3.status : 'none'})`);
       if (/\+question/.test(a3.variant || '')) return done(j, 'skipped', 'A3+ already asked the slot question');
       if (noMail(row)) return done(j, 'skipped', 'email opt-out — no A4');
-      o = { ...base(false), windowEndMs: wEnd, e1: bounds(row) };
+      o = { ...base(false), windowEndMs: wEnd - S.a4EndMarginMin * MIN, e1: bounds(row, [{ ymd: ymd(Date.parse(a3.sent_at)), notBefore: '23:59' }]) }; // не в день A3
       if (Date.parse(a3.sent_at) + S.gapHours * HOUR > now()) return done(j, 'skipped', `less than ${S.gapHours} h after A3`);
     }
     const g = gate(o); if (g) return g;
