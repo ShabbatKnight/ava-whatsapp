@@ -8,6 +8,7 @@ const crypto2 = require('crypto');
 const { guard } = require('./ai');
 const { isMcKey, mcId, mcRules, CHANNEL_LABEL } = require('./manychat');
 const { createMcCoins } = require('./mcCoins');
+const { checkRule, similar, changed, activeRuleTexts } = require('./learn');
 
 const STOP_WORDS = new Set(['stop', 'unsubscribe', 'הסר', 'הסרה', 'להסיר', 'стоп', 'отписаться', 'отписка', 'отписать']);
 const STOP_REPLY = {
@@ -21,7 +22,7 @@ function isStop(text) {
   return STOP_WORDS.has(t);
 }
 
-function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null, ai = null, manychat = null, loyalty = null }) {
+function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null, ai = null, manychat = null, learner = null, loyalty = null }) {
   const { q } = store;
   const iso = (t = now()) => new Date(t).toISOString();
   const allowlist = new Set(cfg.TEST_ALLOWLIST.map((p) => toE164(p)).filter(Boolean));
@@ -674,9 +675,55 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     if (!windowOpen(d.phone)) return { ok: false, error: isMcKey(d.phone) ? 'прошло 24 ч с последнего сообщения клиента — ответить можно только из приложения Instagram / ManyChat Live Chat' : 'прошло 24 ч с последнего сообщения клиента — ответить можно только из приложения' };
     await sendTo(d.phone, body.slice(0, isMcKey(d.phone) ? 1000 : 4000), 'ответ Влада через бота', 'owner');
     q.draftDone.run('sent', body, iso(), id);
-    q.chatUpsert.run({ phone: d.phone, inb: null, echo: iso(), out: null }); // Влад в разговоре — бот молчит HUMAN_SILENCE_HOURS
-    return { ok: true };
+    // Одобренный черновик — это ответ бота, а не «Влад ведёт диалог сам»: бот НЕ замолкает,
+    // следующий вопрос клиента снова придёт черновиком (решение Влада 2.12.2026).
+    // Текст изменён → после ответа (не задерживая отправку) ищем в правке общее правило (LEARN_FROM_EDITS).
+    let learning = null;
+    if (cfg.LEARN && learner && learner.configured() && changed(d.reply, body)) {
+      learning = new Promise((r) => setImmediate(r)).then(() => learnFromEdit(d, body))
+        .catch((e) => { log('error', `обучение: ${e.message}`, { phone: d.phone }); return { status: 'error' }; });
+    }
+    return { ok: true, learning };
   }
+
+  // ---------- правила из правок Влада ----------
+  const RULE_LINK_TTL = 7 * 24 * 3600;
+  function sign(payload) { return crypto2.createHmac('sha256', cfg.ADMIN_KEY || 'no-key').update(payload).digest('base64url').slice(0, 32); }
+  function checkSig(payload, e, s) {
+    if (!cfg.ADMIN_KEY || !e || !s || Number(e) * 1000 < now()) return false;
+    const want = sign(payload);
+    return want.length === String(s).length && crypto2.timingSafeEqual(Buffer.from(want), Buffer.from(String(s)));
+  }
+  function ruleLink(id) { const e = Math.floor(now() / 1000) + RULE_LINK_TTL; return `${cfg.PUBLIC_URL}/ai/r/${id}?e=${e}&s=${sign(`rule.${id}.${e}`)}`; }
+  function rulesLink() { const e = Math.floor(now() / 1000) + RULE_LINK_TTL; return `${cfg.PUBLIC_URL}/ai/rules?e=${e}&s=${sign(`rules.${e}`)}`; }
+  const checkRuleLink = (id, e, s) => checkSig(`rule.${id}.${e}`, e, s);
+  const checkRulesLink = (e, s) => checkSig(`rules.${e}`, e, s);
+  const activeRules = () => activeRuleTexts(q, cfg.LEARN_LIMIT);
+
+  async function learnFromEdit(d, body) {
+    const history = q.msgHistory.all(d.phone, iso(now() - 7 * 24 * 3600e3), 40).reverse()
+      .filter((m) => m.at <= d.created_at).slice(-12).map((m) => ({ dir: m.dir, text: m.text }));
+    const x = await learner.extract({ history, draft: d.reply || '', final: body });
+    if (x.error) { log('warn', `обучение: ${x.error}`, { phone: d.phone, ref: String(d.id) }); return { status: 'error' }; }
+    if (x.kind !== 'rule') { log('info', 'обучение: частная правка, правила нет', { phone: d.phone, ref: String(d.id) }); return { status: 'none' }; }
+    const c = checkRule(x.rule);
+    if (c.error) { log('warn', `обучение: правило отклонено (${c.error})`, { phone: d.phone, ref: String(d.id), data: { rule: String(x.rule).slice(0, 300) } }); return { status: 'rejected', reason: c.error }; }
+    const active = q.rulesActive.all();
+    const dup = active.find((r) => similar(r.text, c.rule));
+    if (dup) { log('info', `обучение: дубликат правила #${dup.id}`, { ref: String(d.id) }); return { status: 'duplicate', id: dup.id }; }
+    const ruleId = Number(q.ruleAdd.run(c.rule, iso(), d.id).lastInsertRowid);
+    log('info', `обучение: новое правило #${ruleId}`, { ref: String(d.id), data: { rule: c.rule } });
+    const n = active.length + 1;
+    const warn = n > cfg.LEARN_LIMIT ? `${n} active rules — over the limit of ${cfg.LEARN_LIMIT}; the oldest ${n - cfg.LEARN_LIMIT} are not used. Review the list.` : null;
+    await notify('learned', { rule: c.rule, undoUrl: ruleLink(ruleId), allUrl: rulesLink(), warn });
+    return { status: 'learned', id: ruleId, rule: c.rule };
+  }
+  function revokeRule(id) {
+    const r = q.ruleRevoke.run(iso(), Number(id));
+    if (r.changes) log('info', `правило #${id} отменено`);
+    return r.changes > 0;
+  }
+  function listRules() { return q.rulesAll.all(500); }
   function skipDraft(id) {
     const d = q.draftGet.get(id);
     const r = q.draftDone.run('skipped', null, iso(), id);
@@ -704,12 +751,14 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       stoplist: q.stopAll.all().map((r) => ({ ...r, phone: mask(r.phone) })),
       bad: q.badAll.all().map((r) => ({ ...r, phone: mask(r.phone) })),
       lastReconcile: (q.kvGet.get('last_reconcile') || {}).v || null,
+      learn: cfg.LEARN ? 'on' : 'off', learnedRules: q.rulesActive.all().length,
     };
   }
 
   return { enqueue, processDue, planReminder, handleWixReminder, planConfirm, handleWixConfirm, resolveReschedule, reconcile, reconcileDue, handleEvents, handleInbox,
     ai, handleAiBatch, processAiDue, handleMcInbound, handleMcFollow, handleMcStory, mcMeta, chatInfo, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
-    sendText, windowOpen, humanActive, unstop, stats, log, isStop };
+    sendText, windowOpen, humanActive, unstop, stats, log, isStop,
+    learnFromEdit, activeRules, revokeRule, listRules, ruleLink, rulesLink, checkRuleLink, checkRulesLink };
 }
 
 module.exports = { createService, isStop, STOP_REPLY };

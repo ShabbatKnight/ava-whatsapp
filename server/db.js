@@ -65,6 +65,13 @@ CREATE TABLE IF NOT EXISTS mc_coins (
 CREATE UNIQUE INDEX IF NOT EXISTS mc_coins_follow_key ON mc_coins(mc_key) WHERE kind='follow' AND status IN ('ok','awarding');
 CREATE UNIQUE INDEX IF NOT EXISTS mc_coins_follow_email ON mc_coins(email) WHERE kind='follow' AND status IN ('ok','awarding');
 CREATE INDEX IF NOT EXISTS mc_coins_story ON mc_coins(kind, status, at);
+-- правила из правок Влада (0.6.3): подмешиваются в системный промпт ИИ, пока status='active'
+CREATE TABLE IF NOT EXISTS learned_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, created_at TEXT NOT NULL, draft_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'active', -- active | revoked
+  revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS learned_rules_status ON learned_rules(status, id);
 CREATE TABLE IF NOT EXISTS links (
   code TEXT PRIMARY KEY, booking_id TEXT NOT NULL, lang TEXT NOT NULL, created_at TEXT NOT NULL,
   clicks INTEGER DEFAULT 0, last_click_at TEXT, last_target TEXT
@@ -134,6 +141,12 @@ CREATE TABLE IF NOT EXISTS links (
     coinsStoryRecentByEmail: db.prepare("SELECT * FROM mc_coins WHERE kind='story' AND status IN ('ok','awarding') AND email=? AND at>=? ORDER BY id DESC LIMIT 1"),
     coinsRecent: db.prepare('SELECT * FROM mc_coins ORDER BY id DESC LIMIT ?'),
     switchTemplate: db.prepare('UPDATE sends SET template=?, button=?, error=?, updated_at=? WHERE id=?'),
+    ruleAdd: db.prepare("INSERT INTO learned_rules (text,created_at,draft_id,status) VALUES (?,?,?,'active')"),
+    ruleGet: db.prepare('SELECT * FROM learned_rules WHERE id=?'),
+    rulesActive: db.prepare("SELECT * FROM learned_rules WHERE status='active' ORDER BY id"),
+    rulesAll: db.prepare('SELECT * FROM learned_rules ORDER BY id DESC LIMIT ?'),
+    ruleRevoke: db.prepare("UPDATE learned_rules SET status='revoked', revoked_at=? WHERE id=? AND status='active'"),
+    ruleByDraft: db.prepare('SELECT * FROM learned_rules WHERE draft_id=?'),
     linkAdd: db.prepare('INSERT OR IGNORE INTO links (code,booking_id,lang,created_at) VALUES (?,?,?,?)'),
     linkGet: db.prepare('SELECT * FROM links WHERE code=?'),
     linkClick: db.prepare('UPDATE links SET clicks=clicks+1, last_click_at=?, last_target=? WHERE code=?'),

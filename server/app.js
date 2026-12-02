@@ -80,12 +80,34 @@ ${closed ? `<p class="ok">Status: ${escHtml(v.status)}${v.sent_text ? ` — sent
 </body></html>`;
 }
 
+// Страницы правил из правок Влада (UI на английском): одно правило (Undo из Telegram) и список активных
+const PAGE_CSS = 'body{font-family:system-ui,-apple-system,sans-serif;max-width:600px;margin:16px auto;padding:0 14px;color:#111}h1{font-size:18px}.r{padding:10px 12px;border-radius:10px;margin:8px 0;background:#f2f2f2}.r.revoked{opacity:.5}small{color:#666}button{padding:10px 14px;border-radius:10px;border:0;font-size:15px;background:#111;color:#fff}.ok{background:#e6f4ea;padding:8px 10px;border-radius:8px}form{margin:6px 0 0}';
+function rulePage(rule, qs, msg) {
+  const active = rule.status === 'active';
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>AVA · rule</title><style>${PAGE_CSS}</style></head>
+<body><p><b>self / AVA / photography</b> · AI rules</p><h1>Rule #${rule.id}</h1>${msg ? `<p class="ok">${escHtml(msg)}</p>` : ''}
+<div class="r${active ? '' : ' revoked'}"><div>${escHtml(rule.text)}</div><small>learned ${escHtml(String(rule.created_at).slice(0, 16).replace('T', ' '))} UTC${rule.draft_id ? ` · from draft #${rule.draft_id}` : ''} · ${escHtml(rule.status)}</small></div>
+${active ? `<form method="post" action="/ai/r/${rule.id}?${qs}"><button>Undo — revoke this rule</button></form>` : '<p>This rule is not used by the bot.</p>'}
+</body></html>`;
+}
+function rulesPage(rules, qs, msg) {
+  const act = rules.filter((r) => r.status === 'active');
+  const rows = act.map((r) => `<div class="r"><div>${escHtml(r.text)}</div><small>#${r.id} · ${escHtml(String(r.created_at).slice(0, 10))}${r.draft_id ? ` · draft #${r.draft_id}` : ''}</small>
+<form method="post" action="/ai/rules/${r.id}/revoke?${qs}"><button>Revoke</button></form></div>`).join('');
+  const old = rules.filter((r) => r.status !== 'active').slice(0, 30).map((r) => `<div class="r revoked"><div>${escHtml(r.text)}</div><small>#${r.id} · revoked ${escHtml(String(r.revoked_at || '').slice(0, 10))}</small></div>`).join('');
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>AVA · AI rules</title><style>${PAGE_CSS}</style></head>
+<body><p><b>self / AVA / photography</b> · AI rules</p><h1>Rules learned from your edits · ${act.length} active</h1>${msg ? `<p class="ok">${escHtml(msg)}</p>` : ''}
+<p><small>The bot follows these on top of the knowledge base. On conflict the knowledge base and hard limits win.</small></p>
+${rows || '<p>No active rules yet.</p>'}${old ? `<h3>Recently revoked</h3>${old}` : ''}</body></html>`;
+}
+
 function createApp({ cfg, service, store, provider }) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', true);
 
-  app.get('/health', (req, res) => res.json({ ok: true, version: cfg.VERSION, mode: cfg.MODE, kinds: cfg.KINDS, provider: provider.name, providerConfigured: provider.configured(), mc: cfg.MC ? cfg.MC.AI : 'off', mcCoins: cfg.MC && cfg.MC.coins ? cfg.MC.coins.mode : 'off' }));
+  app.get('/health', (req, res) => res.json({ ok: true, version: cfg.VERSION, mode: cfg.MODE, kinds: cfg.KINDS, provider: provider.name, providerConfigured: provider.configured(), mc: cfg.MC ? cfg.MC.AI : 'off',
+    mcCoins: cfg.MC && cfg.MC.coins ? cfg.MC.coins.mode : 'off', learn: cfg.LEARN ? 'on' : 'off', learnedRules: store.q.rulesActive.all().length }));
 
   // ---------- вебхук провайдера: сырое тело нужно для подписи ----------
   app.post('/wa/webhook', express.raw({ type: '*/*', limit: '1mb' }), (req, res) => {
@@ -220,6 +242,37 @@ function createApp({ cfg, service, store, provider }) {
     const v = service.draftView(id);
     const text = r.ok ? (req.body.action === 'skip' ? 'Closed without sending.' : 'Sent to the client ✅') : `Not sent: ${r.error}`;
     res.send(draftPage(v, req.query, { ok: r.ok, text }));
+  });
+
+  // ---------- правила из правок Влада: Undo (подписанная ссылка 7 дней) и список (подпись или WA_ADMIN_KEY) ----------
+  app.get('/ai/r/:id', (req, res) => {
+    res.set('Cache-Control', 'no-store').set('Referrer-Policy', 'no-referrer');
+    const id = Number(req.params.id);
+    if (!service.checkRuleLink(id, req.query.e, req.query.s)) return res.status(403).send('Link expired or invalid.');
+    const rule = store.q.ruleGet.get(id);
+    if (!rule) return res.status(404).send('Rule not found');
+    res.send(rulePage(rule, `e=${encodeURIComponent(req.query.e)}&s=${encodeURIComponent(req.query.s)}`));
+  });
+  app.post('/ai/r/:id', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const id = Number(req.params.id);
+    if (!service.checkRuleLink(id, req.query.e, req.query.s)) return res.status(403).send('Link expired or invalid.');
+    const done = service.revokeRule(id);
+    const rule = store.q.ruleGet.get(id);
+    if (!rule) return res.status(404).send('Rule not found');
+    res.send(rulePage(rule, `e=${encodeURIComponent(req.query.e)}&s=${encodeURIComponent(req.query.s)}`, done ? 'Rule revoked — the bot no longer uses it.' : 'Already revoked.'));
+  });
+  const rulesOk = (req) => service.checkRulesLink(req.query.e, req.query.s) || (cfg.ADMIN_KEY && safeEq(req.query.k, cfg.ADMIN_KEY));
+  const rulesQs = (req) => (req.query.k ? `k=${encodeURIComponent(req.query.k)}` : `e=${encodeURIComponent(req.query.e)}&s=${encodeURIComponent(req.query.s)}`);
+  app.get('/ai/rules', (req, res) => {
+    res.set('Cache-Control', 'no-store').set('Referrer-Policy', 'no-referrer');
+    if (!rulesOk(req)) return res.status(403).send('Link expired or invalid.');
+    res.send(rulesPage(service.listRules(), rulesQs(req), req.query.m === 'revoked' ? 'Rule revoked.' : null));
+  });
+  app.post('/ai/rules/:id/revoke', (req, res) => {
+    if (!rulesOk(req)) return res.status(403).send('Link expired or invalid.');
+    service.revokeRule(Number(req.params.id));
+    res.redirect(303, `/ai/rules?${rulesQs(req)}&m=revoked`);
   });
 
   // ---------- админка ----------
