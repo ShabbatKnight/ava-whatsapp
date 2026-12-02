@@ -165,7 +165,7 @@ test('данные из системы: запись клиента по тел�
   assert.match((await s3.service.buildContext(PHONE)).text, /недоступны/);
 });
 
-test('черновик: подпись ссылки, отправка Владом (бот потом молчит), повтор и окно 24 ч', async () => {
+test('черновик: подпись ссылки, отправка Владом (бот НЕ замолкает), повтор и окно 24 ч', async () => {
   const A = fakeAi([{ action: 'reply', reply: 'Черновик' }]);
   const N = fakeNotifier();
   const s = setup({ WA_AI: 'draft', WA_ADMIN_KEY: 'adm' }, '2026-12-03T12:40:00Z', { ai: A.api, notifier: N.api });
@@ -178,7 +178,7 @@ test('черновик: подпись ссылки, отправка Владо
   assert.ok(!s.service.checkDraftLink(1, e, sig.slice(0, -1) + (sig.endsWith('A') ? 'B' : 'A')));
   assert.equal((await s.service.approveDraft(1, 'Исправленный ответ')).ok, true);
   assert.equal(s.P.texts.at(-1).text, 'Исправленный ответ');
-  assert.ok(s.service.humanActive(PHONE));
+  assert.ok(!s.service.humanActive(PHONE), 'одобренный черновик — ответ бота, тишины нет');
   assert.equal((await s.service.approveDraft(1, 'ещё раз')).ok, false);
   s.now.add(25 * 3600e3);
   assert.ok(!s.service.checkDraftLink(1, e, sig), 'ссылка живёт 24 ч');
