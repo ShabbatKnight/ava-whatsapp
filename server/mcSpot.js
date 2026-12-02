@@ -1,9 +1,8 @@
-// Воронка A «гость Spot через Instagram» и B3 (спецификация 2.12.2026, разделы 1–4).
-//  • /mc/spot/scan   (ManyChat External Request в A1)  → spot_ig, A1n через 15 мин (если не нажал кнопку);
-//  • /mc/spot/click  (External Request в A2)           → отмена A1n, A2n через 30 мин (если не зарегистрировался);
-//  • /mc/spot/registered (ava-spot-server, Bearer)     → отмена A1n/A2n, A3 (T_reg + 4 ч) и A4 (T_last + 21 ч) по правилам времени;
-//  • /mc/inbound — T_last, перенос A4, STOP; передача Владу — отмена A3/A4;
-//  • B3 (воронка B): email + 20 ч, только если Wix Members подтвердил, что человек не участник сайта.
+// Воронка A «гость Spot через Instagram» (спецификация 2.12.2026, разделы 1–13; раунды 7–8).
+//  • /mc/spot/scan   (ManyChat External Request в A1)  → spot_ig, A1i «знакомство» (скан + 60 мин), REC (+90 мин);
+//  • /mc/spot/click  (External Request в A2)           → окно 24 ч, REC (+90 мин);
+//  • /mc/spot/registered (ava-spot-server, Bearer)     → A3 (подарок 24 ч) и A4 (напоминание о дедлайне) по правилам времени;
+//  • /mc/inbound — T_last, перенос A3/A4, STOP; передача Владу — отмена A3/A4.
 // Отправка — ManyChat sendContent v2 (текст + URL-кнопки), только внутри 24-часового окна Instagram.
 const T = require('./time');
 const { mcKey, mcId } = require('./manychat');
@@ -136,7 +135,7 @@ function chainBounds(times, { tz = 'Asia/Jerusalem', batchMin = 15, gapMin = 30,
 const A1I = 'תודה שעצרתם בעמדת AVA Spot 🤍 רוצים להכיר אותנו קצת יותר? ככה זה נראה בסטודיו שלנו 👇\n\nThanks for stopping by AVA Spot 🤍 Want to get to know us a little better? Here\'s what our studio looks like 👇';
 const withName = (n, rest, sep = ', ') => (n ? `${n}${sep}${rest}` : rest.charAt(0).toUpperCase() + rest.slice(1));
 // HH:MM дедлайна; «завтра», если дедлайн не в день отправки
-const until = (lang, hhmm, tomorrow) => (tomorrow ? ({ he: `מחר ${hhmm}`, en: `tomorrow ${hhmm}`, ru: `завтра ${hhmm}` }[lang]) : hhmm);
+const until = (lang, hhmm, tomorrow) => (tomorrow ? ({ he: `מחר ב-${hhmm}`, en: `tomorrow ${hhmm}`, ru: `завтра ${hhmm}` }[lang]) : hhmm);
 const A3 = {
   he: { l1: (n, d) => withName(n, `התמונות מעמדת AVA Spot מחכות לכם בגלריה עד ${d} — שמרו את האהובות 📥`), l2: (u) => `ומתנה: ₪50 לצילום בסטודיו שלנו — ההצעה בתוקף 24 שעות, עד ${u}. הקוד כבר בקישור 👇`, gallery: 'לגלריה 📥', gift: 'לקבל ₪50 🎁' },
   en: { l1: (n, d) => withName(n, `your AVA Spot photos are in the gallery until ${d} — save your favorites 📥`), l2: (u) => `And a gift: ₪50 toward a session at our studio — valid for 24 hours, until ${u}. The code is already in the link 👇`, gallery: 'Gallery 📥', gift: 'Claim ₪50 🎁' },
@@ -204,13 +203,29 @@ function createSpotApi({ url, token, timeoutMs = 5000 }, fetchImpl = (...a) => f
       throw e;
     } finally { clearTimeout(timer); }
   }
-  return { configured, status };
+  // Сторис гостя Spot (раунд 8): POST ${SPOT_URL}/api/spot/mc-story {mc} (Bearer) → { ok, awarded, amount, lang, name, reason }.
+  // Spot начисляет 5 коинов по почте гостя (раз в 30 дней на почту, idempotencyKey).
+  async function story(mc) {
+    if (!configured()) throw new Error('SPOT_URL или WA_INTERNAL_TOKEN не задан');
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const r = await fetchImpl(`${url}/api/spot/mc-story`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ mc: String(mc) }), signal: ctrl.signal });
+      let j = null; try { j = await r.json(); } catch { /* не JSON */ }
+      if (!r.ok || !j || j.ok === false) throw new Error(`mc-story ${r.status}${j && j.reason ? `: ${j.reason}` : ''}`);
+      return { ok: true, awarded: j.awarded === true, amount: Number(j.amount) || null, lang: j.lang || null, name: j.name || null, reason: j.reason || null };
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error('mc-story: таймаут');
+      throw e;
+    } finally { clearTimeout(timer); }
+  }
+  return { configured, status, story };
 }
 
 // ---------- воронка ----------
 // deps: send(key, text, buttons, why) — отправка карточки через ManyChat (окно 24 ч проверяет сама);
-//       humanActive(key), isStop(text), mcMeta(key), signupLink(lang), loyalty (isMember)
-function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, humanActive, isStop, mcMeta, signupLink }) {
+//       humanActive(key), isStop(text), mcMeta(key)
+function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, isStop, mcMeta }) {
   const S = cfg.MC.spot;
   const C = cfg.MC.coins;
   const tz = cfg.TIMEZONE;
@@ -225,12 +240,12 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
   const parseMeta = (j) => { try { return JSON.parse((j && j.meta) || '{}'); } catch { return {}; } };
   const noMail = (row) => Boolean(row.email_opt_out); // «не присылать письма»: A3 только с галереей, без A4
 
-  // Ключи «раз на гостя»: A1i и REC — на визит (день скана по Израилю), A3/A4 — на событие Spot; B3 — раз на контакт.
+  // Ключи «раз на гостя»: A1i и REC — на визит (день скана по Израилю), A3/A4 — на событие Spot.
   const VISIT = new Set(['A1i']);
   const BY_VISIT = new Set(['A1i', 'REC']); // REC — проверка регистрации через mc-status (без сообщения)
   const visitTag = (row) => ymd(Date.parse(row.scan_at || row.click_at || iso()));
   const eventTag = (row) => String(row.event_id || 'noevent').replace(/:/g, '_');
-  const keyFor = (row, step) => (step === 'B3' ? `follow:${row.mc}:B3` : `spot:${row.mc}:${BY_VISIT.has(step) ? visitTag(row) : eventTag(row)}:${step}`);
+  const keyFor = (row, step) => `spot:${row.mc}:${BY_VISIT.has(step) ? visitTag(row) : eventTag(row)}:${step}`;
   const sibling = (j, step) => j.key.replace(/:[^:]+$/, `:${step}`); // A3 того же события, что этот A4
   // зарегистрирован в этот визит (регистрация не раньше скана; 10 мин — запас на расхождение часов серверов)
   const regThisVisit = (row) => {
@@ -278,8 +293,6 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
     const t = now();
     const before = q.spotGet.get(m.id);
     q.spotScan.run({ mc: m.id, at: iso(t) });
-    // гость Spot получает SPOT50, а не «ещё ₪20» за регистрацию из воронки подписчика
-    cancelKey(`follow:${m.id}:B3`, 'B3', m.id, 'Spot guest (scan) — gets SPOT50 instead');
     // новый визит (другой день) — незавершённые A3/A4 прошлого события больше не нужны
     const prev = before && (before.scan_at || before.reg_at);
     if (before && before.reg_at && prev && ymd(Date.parse(prev)) !== ymd(t)) cancel(before, ['A3', 'A4'], 'superseded by a new visit');
@@ -426,7 +439,6 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
   function onInbound(key, text) {
     const mc = mcId(key);
     if (isStop(text)) {
-      cancelKey(`follow:${mc}:B3`, 'B3', mc, 'STOP');
       const r0 = q.spotGet.get(mc);
       q.spotStopAny.run(mc, iso(), 'STOP', iso()); // навсегда, в том числе до первого скана
       if (r0) { q.spotLast.run(iso(), iso(), mc); cancel(r0, ['A1i', 'A3', 'A4', 'REC'], 'STOP'); }
@@ -449,30 +461,19 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
 
   function onHandoff(key) {
     const mc = mcId(key);
-    cancelKey(`follow:${mc}:B3`, 'B3', mc, 'handoff to Vlad');
     const row = q.spotGet.get(mc);
     if (row) cancel(row, ['A3', 'A4'], 'handoff to Vlad');
   }
 
-  // гость Spot за последние MC_SPOT_IG_DAYS — приветствие, бонус за подписку и B3 не для него (его подарок — SPOT50)
+  // гость Spot за последние MC_SPOT_IG_DAYS — приветствие B1 не для него (его подарок — SPOT50); сторис ему начисляет Spot
   function recentScan(key) {
     const row = q.spotGet.get(mcId(key));
     return Boolean(row && row.scan_at && now() - Date.parse(row.scan_at) < S.igDays * DAY);
   }
 
-  // B3: после начисления за подписку (B2). Окно — от этого сообщения с почтой.
-  function planB3(key, email, lang) {
-    const mc = mcId(key);
-    const t = now();
-    const desired = t + C.b3Hours * HOUR;
-    const c = q.chatGet.get(key);
-    const last = c && c.last_inbound_at ? c.last_inbound_at : iso(t);
-    return plan(`follow:${mc}:B3`, mc, 'B3', desired, slotFor(desired, { ...base(false), floorMs: t + C.b3MinHours * HOUR, windowEndMs: winEnd(last) }), { onlyNew: true, meta: { email, lang: langOf(lang) } });
-  }
-
   // ---------- отправка ----------
   async function deliver(j, key, text, buttons, why) {
-    const dry = j.step !== 'B3' && mode() === 'dry';
+    const dry = mode() === 'dry';
     if (dry) {
       q.jobDone.run('dry', 'dry: not sent', j.variant || null, iso(), iso(), j.id);
       log('info', `DRY ${j.step}: ушло бы — ${text.slice(0, 100)}${buttons.length ? ` [${buttons.map((b) => b.caption).join(' | ')}]` : ''}`, ctx(j.mc));
@@ -499,7 +500,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
     const j = { ...j0 };
     const key = mcKey(j.mc);
     const meta = parseMeta(j);
-    // сильно просроченное (сервис стоял): A1i/B3 — не досылаем; A3/A4 — перепланируем по правилам (ниже)
+    // сильно просроченное (сервис стоял): A1i — не досылаем; A3/A4 — перепланируем по правилам (ниже)
     const late = now() - Date.parse(j.send_at);
     const stale = j.step !== 'REC' && late > (VISIT.has(j.step) ? 30 * MIN : 2 * HOUR);
     if (stale && !['A3', 'A4'].includes(j.step)) return done(j, 'skipped', `stale: ${Math.round(late / MIN)} min overdue`);
@@ -527,29 +528,6 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
       log('info', `${j.step}: ${S.msgGapHours} ч после прошлого сообщения — перенос на ${iso(r.at)}`, ctx(j.mc));
       return 'deferred';
     };
-
-    if (j.step === 'B3') {
-      if (C.mode !== 'on') return done(j, 'skipped', 'MC_COINS=off');
-      if (humanActive(key)) return done(j, 'cancelled', 'Vlad is handling this chat');
-      if (recentScan(key)) return done(j, 'cancelled', 'Spot guest (scan within 7 days) — gets SPOT50 instead');
-      const c = q.chatGet.get(key);
-      if (!c || !c.last_inbound_at || winEnd(c.last_inbound_at) <= now()) return done(j, 'skipped', 'window closed');
-      const ob = { ...base(false), windowEndMs: winEnd(c.last_inbound_at) };
-      const g = gate(ob); if (g) return g;
-      const gp = msgGap(ob); if (gp) return gp;
-      if (!loyalty || !loyalty.isMember) return done(j, 'skipped', 'membership not checked (no Wix access) — B3 not sent');
-      let member;
-      try { member = await loyalty.isMember(meta.email); } catch (e) {
-        log('warn', `B3: проверить участника Wix нельзя — не шлём: ${e.message}`, ctx(j.mc));
-        return done(j, 'skipped', `membership check failed — B3 not sent: ${e.message}`);
-      }
-      if (member) return done(j, 'skipped', 'already a site member');
-      const lang = langOf(meta.lang);
-      const { B3 } = require('./mcCoins');
-      const link = signupLink(lang);
-      const text = B3[lang](C.signupAmount, `${link}${link.includes('?') ? '&' : '?'}utm_source=instagram&utm_medium=instagram&utm_campaign=follow-b3`);
-      return deliver(j, key, lang === 'he' ? rtlLines(text) : text, [], 'follow signup reminder');
-    }
 
     if (mode() === 'off') { q.jobRetry.run(j.send_at, 'MC_SPOT=off — paused', iso(), j.id); return 'paused'; }
     const row = q.spotGet.get(j.mc);
@@ -664,7 +642,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
       // зависшие «sending» (рестарт посреди отправки) — не повторяем: могло уйти
       for (const j of q.jobsStuck.all(iso(now() - 10 * MIN))) done(j, 'failed', 'stuck in sending (restart?) — not retried');
       for (const j of q.jobsDue.all(iso())) {
-        if (j.step !== 'B3' && mode() === 'off') continue;
+        if (mode() === 'off') continue;
         try { await runJob(j); n++; } catch (e) {
           log('error', `${j.step}: ${e.message}`, ctx(j.mc));
           q.jobDone.run('failed', String(e.message).slice(0, 300), null, null, iso(), j.id);
@@ -681,7 +659,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
     return { mode: mode(), statusApi: Boolean(spotApi && spotApi.configured()), introUrl: Boolean(S.introUrl), last30d: { ...q.spotCounts.get(since), jobs } };
   }
 
-  return { onScan, onClick, onRegistered, onInbound, onHandoff, recentScan, planB3, processDue, counts, runJob };
+  return { onScan, onClick, onRegistered, onInbound, onHandoff, recentScan, processDue, counts, runJob };
 }
 
 module.exports = { slotFor, createMcSpot, createSpotApi, closeDate, firstName, withParam, validMc, isSpotShabbat, A1I, A3, A4, rtlLines, e1DayFor, e1AtFor, eventDayOf, spotChainTimes, chainBounds };

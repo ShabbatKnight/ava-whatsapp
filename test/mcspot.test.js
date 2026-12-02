@@ -111,8 +111,10 @@ function wixApi() {
 }
 function spotFake() {
   const S = { calls: [], fail: false, st: {} };
+  S.story = { ok: true, awarded: true, amount: 5, lang: 'he', name: 'Dana' }; S.storyCalls = [];
   S.api = {
     configured: () => true,
+    async story(mc) { S.storyCalls.push(mc); if (S.storyFail) throw new Error('mc-story 502'); return S.story; },
     async status(mc) { S.calls.push(mc); if (S.fail) throw new Error('mc-status 502'); const row = S.store && S.store.q.spotGet.get(mc);
       return { registered: Boolean(row && row.reg_at), claimed: false, unsub: false, closesAt: '2026-12-13T22:00:00Z', ...(S.st[mc] || {}) }; },
   };
@@ -225,7 +227,7 @@ async function visitAt(s, scanZ, clickZ, regZ, o = {}) {
   s.now.set(regZ);
   return s.service.handleSpotRegistered(reg({ regAt: regZ, ...o }));
 }
-const DEADLINE_RE = /עד (מחר )?\d\d:\d\d/;
+const DEADLINE_RE = /עד (מחר ב-)?\d\d:\d\d/;
 
 test('A1i «знакомство»: скан + 60 мин, всем (и нажавшим, и зарегистрированным), без кнопки — ссылка последней строкой, раз на визит', async () => {
   const s = setup({}, '2026-12-06T09:00:00Z');
@@ -271,7 +273,7 @@ test('сценарий: рег вс 12:00 (нажатие 11:55) → A3 вс 16:
   assert.equal(job(s, 'A4').send_at, '2026-12-07T08:45:00.000Z', 'дедлайн − 75 мин = пн 10:45 (граница e1 10:45, окно до 11:10)');
   await at(s, '2026-12-06T14:00:00Z');
   const a3 = s.MC.sends().at(-1).data.content.messages[0];
-  assert.equal(a3.text, '\u200FDana, התמונות מעמדת AVA Spot מחכות לכם בגלריה עד 13.12 — שמרו את האהובות 📥\nומתנה: ₪50 לצילום בסטודיו שלנו — ההצעה בתוקף 24 שעות, עד מחר 12:00. הקוד כבר בקישור 👇');
+  assert.equal(a3.text, '\u200FDana, התמונות מעמדת AVA Spot מחכות לכם בגלריה עד 13.12 — שמרו את האהובות 📥\nומתנה: ₪50 לצילום בסטודיו שלנו — ההצעה בתוקף 24 שעות, עד מחר ב-12:00. הקוד כבר בקישור 👇');
   assert.deepEqual(a3.buttons.map((x) => x.caption), ['לגלריה 📥', 'לקבל ₪50 🎁']);
   assert.equal(a3.buttons[1].url, 'https://spot.anivea.com/spot/go/ev-0612/gift?t=tok1&c=dm-a3');
   await at(s, '2026-12-07T08:45:00Z');
@@ -340,7 +342,7 @@ test('A4: N часов вниз, < 1 ч — «меньше часа»; giftDeadl
   await visitAt(s, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z', { giftDeadline: '2026-12-07T16:00:00Z' });
   assert.equal(job(s, 'A4').send_at, '2026-12-07T09:10:00.000Z');
   await at(s, '2026-12-06T14:00:00Z');
-  assert.match(s.MC.texts().at(-1), /עד מחר 18:00/);
+  assert.match(s.MC.texts().at(-1), /עד מחר ב-18:00/);
   await at(s, '2026-12-07T09:10:00Z');
   assert.match(s.MC.texts().at(-1), /בתוקף עוד כ-6 שעות \(עד 18:00\)/);
   // < 1 ч: дедлайн через 40 мин (A4 отправляется вручную в тесте через runJob — проверяем текст)
@@ -397,7 +399,7 @@ test('перенос A3 (ВАЖНО-1): сейчас нельзя / пауза 3
   s.S.fail = false;
   await at(s, '2026-12-06T14:30:00Z');
   assert.equal(job(s, 'A3').status, 'sent');
-  assert.match(s.MC.texts().at(-1), /עד מחר 12:00/, 'дедлайн тот же');
+  assert.match(s.MC.texts().at(-1), /עד מחר ב-12:00/, 'дедлайн тот же');
   // пауза 3 ч: B3 отправлен в 15:00 → A3 в 16:00 переносится на 18:00
   const t = setup({}, '2026-12-06T09:00:00Z');
   await visitAt(t, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z');
@@ -475,27 +477,6 @@ test('mc-status: не зарегистрирован → A3 пропуск ок�
   assert.match(job(t, 'A3').reason, /window unknown/);
   t.now.set('2026-12-06T11:00:00Z'); await say(t, 'היי');
   assert.equal(job(t, 'A3').status, 'scheduled'); assert.equal(job(t, 'A3').send_at, '2026-12-06T14:00:00.000Z');
-});
-
-test('ВАЖНО-2 / C: гость Spot (скан за 7 дней) — без приветствия, бонуса за подписку, B2, B3; сторис — только storyAsk/storyAwarded', async () => {
-  const s = setup({ MC_COINS: 'on' }, '2026-12-06T09:00:00Z');
-  // подписался до скана → ожидание бонуса; потом отсканировал Spot → ожидание снято
-  assert.match(s.service.handleMcFollow(m({ first_name: 'Аня' })).welcome, /^Привет!/);
-  s.now.set('2026-12-06T09:30:00Z'); s.service.handleSpotScan(m());
-  s.now.set('2026-12-06T10:00:00Z'); await say(s, 'anya@mail.com');
-  assert.ok(!s.W.calls.some((c) => c.path.endsWith('/earn-points')), 'коинов за подписку нет');
-  assert.equal(job(s, 'B3'), undefined);
-  assert.deepEqual(s.service.handleMcFollow(m({ first_name: 'Аня' })), { welcome: '', skip: true });
-  // отметка в сторис: почта не сохранялась (сообщение ушло в ИИ) → storyAsk; почта → +5 за сторис, только тексты сторис
-  s.now.set('2026-12-06T11:00:00Z'); await s.service.handleMcStory(m({ first_name: 'Аня' }));
-  s.now.set('2026-12-06T11:05:00Z'); await say(s, 'anya@mail.com');
-  const earned = s.W.calls.filter((c) => c.path.endsWith('/earn-points')).map((c) => c.body.description);
-  assert.deepEqual(earned, ['Instagram story mention']);
-  const coinTexts = s.MC.texts().filter((t) => /AVA Coins|почту/.test(t));
-  assert.equal(coinTexts.length, 2);
-  assert.match(coinTexts[0], /^Спасибо, что отметили AVA в сторис! Хотим подарить вам 5 AVA Coins/);
-  assert.match(coinTexts[1], /^Спасибо, что отметили AVA в сторис! Начислили вам 5 AVA Coins/);
-  assert.ok(!s.MC.texts().some((t) => /Зарегистрируйтесь на сайте|Бонус за подписку|подписались/.test(t)), 'ни B1, ни B2');
 });
 
 test('MC_SPOT=off: скан пишется (подавление /mc/follow), сообщения не ставятся; dry: всё считается, ничего не уходит', async () => {
@@ -588,30 +569,6 @@ test('ключи: новый визит в другой день отменяе�
   assert.equal(job(s, 'A3').key, `spot:${ID}:ev-0712:A3`); assert.equal(job(s, 'A3').status, 'scheduled');
 });
 
-test('B2 → метка Wix; ошибка метки не ломает начисление; B3: ≥ email + 6 ч, UTM, только не-участнику, не гостю Spot', async () => {
-  const s = setup({ MC_COINS: 'on' }, '2026-12-06T10:00:00Z'); // вс 12:00
-  s.service.handleMcFollow(m({ first_name: 'Аня' }));
-  await say(s, 'anya@mail.com');
-  assert.deepEqual(s.W.calls.find((c) => c.path === '/contacts/v4/labels').body, { displayName: 'Source: Instagram follow' });
-  assert.equal(job(s, 'B3').send_at, '2026-12-07T06:00:00.000Z'.replace('06:00', '08:00'), 'пн 08:00 вне часов → 10:00');
-  await at(s, '2026-12-07T08:00:00Z');
-  assert.equal(s.MC.texts().at(-1), 'Ещё ₪20 ждут вас 🙂 Регистрация на сайте за минуту с той же почтой 👇 https://www.anivea.com/ru/account/my-account?utm_source=instagram&utm_medium=instagram&utm_campaign=follow-b3');
-  const f = setup({ MC_COINS: 'on' }, '2026-12-06T10:00:00Z');
-  f.W.labelFail = true; f.W.members = ['anya@mail.com'];
-  f.service.handleMcFollow(m({ first_name: 'Аня' }));
-  await say(f, 'anya@mail.com');
-  // B: уже участник сайта → без «зарегистрируйтесь — ещё ₪20», ссылка на кабинет; B3 не ставится
-  assert.equal(f.MC.texts()[0], 'Начислили 5 AVA Coins на ваш счёт на сайте 🤍 Баланс — в личном кабинете: https://www.anivea.com/ru/account/my-rewards\nAVA');
-  assert.ok(f.W.calls.some((c) => c.path.endsWith('/earn-points')), 'ошибка метки не ломает начисление');
-  assert.equal(job(f, 'B3'), undefined);
-  const g = setup({ MC_COINS: 'on', MC_B3_HOURS: '1' }, '2026-12-06T10:00:00Z');
-  g.service.handleMcFollow(m({ first_name: 'Аня' }));
-  await say(g, 'anya@mail.com');
-  assert.equal(job(g, 'B3').send_at, '2026-12-06T16:00:00.000Z', 'граница email + 6 ч');
-  g.now.set('2026-12-06T12:00:00Z'); g.service.handleSpotScan(m());
-  assert.equal(job(g, 'B3').status, 'cancelled');
-});
-
 test('e2 в границах — только при marketing (из уведомления): marketing=false освобождает утро e2', async () => {
   // гость пишет так, что A4 желаемо в день e2 (ср 9.12) — с marketing граница 10:45, без — 10:00
   const mk = async (marketing) => {
@@ -649,16 +606,41 @@ test('после закрытия галереи сообщение гостя �
   assert.equal(job(s, 'A4').updated_at, before);
 });
 
-test('B: B2 — участник сайта (HE/EN тексты); проверка недоступна → прежний текст', async () => {
-  const run = async (name, text, prep) => {
-    const s = setup({ MC_COINS: 'on' }, '2026-12-06T10:00:00Z');
-    if (prep) prep(s);
-    s.service.handleMcFollow(m({ first_name: name }));
-    await say(s, text);
-    return s.MC.texts()[0];
-  };
-  assert.equal(await run('דנה', 'dana@x.com', (s) => { s.W.members = ['dana@x.com']; }), 'הוספנו לכם 5 AVA Coins לחשבון באתר 🤍 את היתרה אפשר לראות באזור האישי: https://www.anivea.com/he/account/my-rewards\nAVA');
-  assert.equal(await run('John', 'here it is john@x.com', (s) => { s.W.members = ['john@x.com']; }), "We've added 5 AVA Coins to your account on our website 🤍 You can check your balance in your account: https://www.anivea.com/account/my-rewards\nAVA");
-  assert.match(await run('Аня', 'anya@mail.com', (s) => { s.W.memberFail = true; }), /^Начислили 5 AVA Coins! Зарегистрируйтесь на сайте с этой почтой — и получите ещё ₪20/);
-  assert.match(await run('Аня', 'anya@mail.com'), /^Начислили 5 AVA Coins! Зарегистрируйтесь/, 'не участник — прежний текст');
+
+test('раунд 8: гость Spot — без приветствия B1; сторис начисляет Spot (POST /api/spot/mc-story), почту не спрашиваем', async () => {
+  const s = setup({ MC_COINS: 'on' }, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m({ first_name: 'Аня' }));
+  assert.deepEqual(s.service.handleMcFollow(m({ first_name: 'Аня' })), { welcome: '', skip: true });
+  // начислено Spot → storyAwarded на языке из ответа Spot
+  s.S.story = { ok: true, awarded: true, amount: 5, lang: 'en', name: 'Anya' };
+  await s.service.handleMcStory(m({ first_name: 'Аня' }));
+  assert.deepEqual(s.S.storyCalls, [ID]);
+  assert.equal(s.MC.texts().at(-1), "Thank you for mentioning AVA in your story! We've added 5 AVA Coins 🤍\nAVA");
+  assert.equal(s.W.calls.length, 0, 'ava-whatsapp сам Wix не трогает');
+  // не начислено (лимит 30 дней у Spot) → спасибо; почту не спрашиваем
+  s.S.story = { ok: true, awarded: false, amount: 0, lang: 'ru', reason: 'limit' };
+  await s.service.handleMcStory(m({ first_name: 'Аня' }));
+  assert.equal(s.MC.texts().at(-1), 'Спасибо, что отметили AVA в сторис! 🤍\nAVA');
+  // Spot недоступен → спасибо (язык по имени) + Telegram «award manually»
+  s.S.storyFail = true;
+  await s.service.handleMcStory(m({ first_name: 'Аня' }));
+  assert.equal(s.MC.texts().at(-1), 'Спасибо, что отметили AVA в сторис! 🤍\nAVA');
+  assert.ok(s.N.tg.some((x) => /Spot story coins NOT awarded — award manually/.test(x)));
+  assert.ok(!s.MC.texts().some((t) => /почту|מייל|email address/i.test(t)), 'почту не спрашивали');
+  // через 8 дней после скана — обычная сторис (спросить почту)
+  s.now.add(8 * 24 * H);
+  await s.service.handleMcStory(m({ first_name: 'Аня' }));
+  assert.match(s.MC.texts().at(-1), /На какую почту их добавить\?/);
+});
+
+test('раунд 8: mc-story клиент — POST, Bearer, тело {mc}, разбор ответа, ошибка', async () => {
+  const calls = [];
+  const api = createSpotApi({ url: 'https://spot.test', token: 'int-tok' }, async (url, o) => {
+    calls.push({ url, method: o.method, auth: o.headers.Authorization, body: JSON.parse(o.body) });
+    if (JSON.parse(o.body).mc === '1') return new Response(JSON.stringify({ ok: true, awarded: true, amount: 5, lang: 'he', name: 'Dana' }), { status: 200 });
+    return new Response(JSON.stringify({ ok: false, reason: 'guest not found' }), { status: 404 });
+  });
+  assert.deepEqual(await api.story('1'), { ok: true, awarded: true, amount: 5, lang: 'he', name: 'Dana', reason: null });
+  assert.deepEqual(calls[0], { url: 'https://spot.test/api/spot/mc-story', method: 'POST', auth: 'Bearer int-tok', body: { mc: '1' } });
+  await assert.rejects(api.story('2'), /mc-story 404: guest not found/);
 });

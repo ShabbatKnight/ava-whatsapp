@@ -88,56 +88,7 @@ function createLoyalty({ apiKey, siteId, base, appId }, fetchImpl = (...a) => fe
     throw new Error(`Wix: больше ${maxPages * 100} транзакций — история не дочитана`);
   }
 
-  // Метка контакта (B2: «Source: Instagram follow»). docs:
-  //   Find Or Create Label — POST /contacts/v4/labels {displayName} → {label:{key}, newLabel}
-  //     https://dev.wix.com/docs/api-reference/crm/members-contacts/contacts/labels/find-or-create-label
-  //   Label Contact — POST /contacts/v4/contacts/{contactId}/labels {labelKeys:[…]}
-  //     https://dev.wix.com/docs/api-reference/crm/members-contacts/contacts/contacts/contact-v4/label-contact
-  // Ключ метки кэшируется в памяти. Нужны права ключа: Manage Contact Labels + Manage Contacts.
-  const labelKeys = new Map();
-  async function labelContact(contactId, displayName) {
-    if (!isGuid(contactId)) throw new Error(`contactId не GUID: «${String(contactId).slice(0, 40)}»`);
-    let key = labelKeys.get(displayName);
-    if (!key) {
-      const j = await wix('POST', '/contacts/v4/labels', { displayName });
-      key = j.label && j.label.key;
-      if (!key) throw new Error('Wix не вернул ключ метки');
-      labelKeys.set(displayName, key);
-    }
-    await wix('POST', `/contacts/v4/contacts/${encodeURIComponent(contactId)}/labels`, { labelKeys: [key] });
-    return key;
-  }
-
-  // Участник сайта с этим login email? (B3 шлём, только если точно нет). docs: Query Members —
-  //   POST /members/v1/members/query {query:{filter:{loginEmail}}, fieldsets:['FULL']} (без FULL loginEmail не возвращается)
-  //   https://dev.wix.com/docs/api-reference/crm/members-contacts/members/member-management/members/query-members
-  // Ошибка (нет права Read Members и т. п.) — бросаем: вызывающий НЕ шлёт B3.
-  async function isMember(email) {
-    const e = String(email || '').trim().toLowerCase();
-    if (!e) throw new Error('пустой email');
-    const j = await wix('POST', '/members/v1/members/query', { query: { filter: { loginEmail: e } }, fieldsets: ['FULL'] });
-    if (!Array.isArray(j.members)) throw new Error('Wix: в ответе нет members');
-    if (j.members.length && !j.members.some((m) => m.loginEmail)) throw new Error('Wix: в ответе нет loginEmail — проверить нельзя');
-    return j.members.some((m) => String(m.loginEmail || '').toLowerCase() === e);
-  }
-
-  return { configured, contactByEmail, account, earn, earnTransactions, labelContact, isMember };
+  return { configured, contactByEmail, account, earn, earnTransactions };
 }
 
-// Транзакция = бонус за подписку в соцсетях?
-//  • правило Wix «Подписка в соцсетях» (триггер social_media_channel_followed): earnInfo.followedSocialMedia.channel
-//    (INSTAGRAM, FACEBOOK…) или activityType со словами social + follow — любой канал, любое время;
-//  • наше начисление «Instagram follow bonus» (description) или наш idempotencyKey.
-// → { source: 'wix'|'ours', channel, at } или null
-function followTx(t, { description = 'Instagram follow bonus', idem = null } = {}) {
-  if (!t || (t.transactionType && t.transactionType !== 'EARN')) return null;
-  const e = t.earnInfo || {};
-  const at = String(t.createdDate || '').slice(0, 10);
-  if (e.followedSocialMedia) return { source: 'wix', channel: e.followedSocialMedia.channel || 'social', at };
-  const act = String(e.activityType || '');
-  if (/social/i.test(act) && /follow/i.test(act)) return { source: 'wix', channel: act, at };
-  if (t.description === description || (idem && t.idempotencyKey === idem)) return { source: 'ours', channel: 'INSTAGRAM', at };
-  return null;
-}
-
-module.exports = { createLoyalty, guidFrom, isGuid, followTx };
+module.exports = { createLoyalty, guidFrom, isGuid };

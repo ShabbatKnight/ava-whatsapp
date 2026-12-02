@@ -1,4 +1,4 @@
-// Бонусы Instagram через ManyChat: приветствие подписчику (/mc/follow), email → Wix Loyalty, отметка в сторис (/mc/story).
+// Бонусы Instagram через ManyChat (раунд 8): приветствие B1 со ссылкой и кодом IG25 (/mc/follow), отметка в сторис (/mc/story) → email → Wix Loyalty.
 // Wix и ManyChat — моки fetch (настоящий loyalty.js проверяется на путях и телах запросов).
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -10,7 +10,7 @@ const { openDb } = require('../server/db');
 const { createService } = require('../server/service');
 const { createApp } = require('../server/app');
 const { createManychat, parseInbound } = require('../server/manychat');
-const { createLoyalty, guidFrom, isGuid, followTx } = require('../server/loyalty');
+const { createLoyalty, guidFrom, isGuid } = require('../server/loyalty');
 const { extractEmail, textLang, WELCOME_OTHER_LINE } = require('../server/mcCoins');
 const { fakeWix, fakeProvider, clock } = require('./helpers');
 
@@ -99,34 +99,46 @@ test('helpers: email из текста, язык текста, GUID для idemp
   assert.equal(textLang('המייל שלי dana@x.com'), 'he');
   assert.equal(textLang('вот dana@x.com'), 'ru');
   assert.equal(textLang('here it is dana@x.com'), 'en');
-  const g = guidFrom('987654321follow');
-  assert.ok(isGuid(g)); assert.equal(g, guidFrom('987654321follow'), 'детерминированный');
-  assert.notEqual(g, guidFrom('987654321story2026-12-03'));
+  const g = guidFrom('987654321story2026-12-03');
+  assert.ok(isGuid(g)); assert.equal(g, guidFrom('987654321story2026-12-03'), 'детерминированный');
 });
 
-test('config: MC_COINS по умолчанию off, суммы по умолчанию 5/5/20, 30 дней', () => {
+test('config: MC_COINS по умолчанию off, сторис 5 раз в 30 дней, код подписки IG25', () => {
   const c = loadConfig({}).MC.coins;
-  assert.equal(c.mode, 'off'); assert.equal(c.followAmount, 5); assert.equal(c.storyAmount, 5); assert.equal(c.signupAmount, 20); assert.equal(c.storyDays, 30);
+  assert.equal(c.mode, 'off'); assert.equal(c.storyAmount, 5); assert.equal(c.storyDays, 30); assert.equal(c.followPromo, 'IG25');
+  assert.equal(loadConfig({ MC_FOLLOW_PROMO: 'IG30' }).MC.coins.followPromo, 'IG30');
   assert.equal(loadConfig({ MC_COINS: 'on' }).MC.coins.mode, 'on');
   assert.equal(loadConfig({ MC_COINS: 'yes' }).MC.coins.mode, 'off');
 });
 
-test('приветствие: иврит по имени → HE; кириллица → RU; латиница → HE + строка на английском', () => {
+test('B1 (раунд 8): тексты дословно со ссылкой регистрации ?promo=IG25 и utm follow-b1; язык по имени; иначе HE + строка EN', () => {
   const s = setup();
+  const q = '?promo=IG25&utm_source=instagram&utm_medium=instagram&utm_campaign=follow-b1';
   const he = s.service.handleMcFollow(p({ id: '1', first_name: 'דנה', last_name: '', ig_username: 'dana' }));
-  assert.equal(he.lang, 'he');
-  // B1 (спецификация 2.12): ₪25 = 5 сразу + 20 за регистрацию, дословно
-  assert.equal(he.welcome, 'היי! תודה על המעקב אחרי AVA 🤍 יש לכם ₪25 מתנה לסשן הצילום הראשון. כתבו לנו כאן את המייל שלכם — נוסיף מיד ₪5, ועוד ₪20 אחרי הרשמה קצרה באתר.');
-  assert.doesNotMatch(he.welcome, /Prefer English/);
+  assert.equal(he.lang, 'he'); assert.equal(he.skip, false);
+  assert.equal(he.welcome, `היי! תודה על המעקב אחרי AVA 🤍 נרשמים באתר דרך הקישור ומקבלים 25 AVA Coins לסשן הצילום הראשון 👇\nhttps://www.anivea.com/he/account/my-account${q}`);
   const ru = s.service.handleMcFollow(p({ id: '2', first_name: 'Аня', ig_username: 'anya' }));
-  assert.equal(ru.lang, 'ru'); assert.equal(ru.welcome, 'Привет! Спасибо, что подписались на AVA 🤍 Дарим ₪25 на первую фотосессию. Напишите здесь свою почту — сразу начислим ₪5, и ещё ₪20 после короткой регистрации на сайте.');
+  assert.equal(ru.welcome, `Привет! Спасибо, что подписались на AVA 🤍 Зарегистрируйтесь на сайте по ссылке и получите 25 AVA Coins на первую фотосессию 👇\nhttps://www.anivea.com/ru/account/my-account${q}`);
   const other = s.service.handleMcFollow(p({ id: '3', first_name: 'John', last_name: 'Smith', ig_username: 'john_s' }));
-  assert.equal(other.lang, 'he'); assert.match(other.welcome, /^היי!/); assert.ok(other.welcome.endsWith(WELCOME_OTHER_LINE));
+  assert.equal(other.lang, 'he'); assert.ok(other.welcome.startsWith('היי!')); assert.ok(other.welcome.endsWith(`${q}\n\n${WELCOME_OTHER_LINE}`));
+  const { WELCOME } = require('../server/mcCoins');
+  assert.equal(WELCOME.en('L'), 'Hi! Thanks for following AVA 🤍 Sign up on our website through this link and get 25 AVA Coins toward your first photo session 👇\nL');
   assert.equal(s.M.calls.length, 0, 'приветствие отправляет ManyChat, не сервер');
   assert.equal(s.W.calls.length, 0, 'Wix при приветствии не вызывается');
 });
 
-test('/mc/follow: 401 без ключа, 200 {welcome, lang} с ключом', async () => {
+test('B1: почту не ждём — email после приветствия идёт в обычный ИИ, коинов за подписку нет; повторная подписка → пустой welcome + skip', async () => {
+  const s = setup();
+  s.service.handleMcFollow(p({ first_name: 'Аня' }));
+  const r = await say(s, 'вот моя почта anya@mail.com', { first_name: 'Аня' });
+  assert.equal(r.status, 'stored'); assert.equal(s.W.calls.length, 0); assert.equal(s.M.calls.length, 0);
+  assert.deepEqual(s.service.handleMcFollow(p({ first_name: 'Аня' })), { welcome: '', skip: true });
+  // аккаунт, получивший бонус за подписку до раунда 8 (запись mc_coins), — тоже skip
+  s.store.q.coinsAdd.run('2026-12-01T10:00:00Z', 'mc:555', 'x@y.com', 'follow', 5, 'ok', null);
+  assert.deepEqual(s.service.handleMcFollow(p({ id: '555' })), { welcome: '', skip: true });
+});
+
+test('/mc/follow: 401 без ключа, 200 {welcome, lang, skip} с ключом', async () => {
   const s = setup();
   const app = createApp({ cfg: s.cfg, service: s.service, store: s.store, provider: fakeProvider().api });
   const srv = await new Promise((r) => { const x = app.listen(0, '127.0.0.1', () => r(x)); });
@@ -136,137 +148,35 @@ test('/mc/follow: 401 без ключа, 200 {welcome, lang} с ключом', a
   assert.equal((await post('/mc/story', { 'X-AVA-Key': 'bad' }, body())).status, 401);
   assert.equal((await post('/mc/follow', { 'X-AVA-Key': 'mc-sec' }, { first_name: 'x' })).status, 400);
   const r = await post('/mc/follow', { 'X-AVA-Key': 'mc-sec' }, body({ first_name: 'Аня' }));
-  assert.equal(r.status, 200);
   const j = await r.json();
-  assert.equal(j.lang, 'ru'); assert.match(j.welcome, /^Привет!/);
+  assert.equal(r.status, 200); assert.equal(j.lang, 'ru'); assert.equal(j.skip, false); assert.match(j.welcome, /promo=IG25/);
   const st = await post('/mc/story', { 'X-AVA-Key': 'mc-sec' }, body());
   assert.equal(st.status, 200); assert.deepEqual(await st.json(), {});
-  const h = await (await fetch(`${base}/health`)).json();
-  assert.equal(h.mcCoins, 'on');
+  assert.equal((await (await fetch(`${base}/health`)).json()).mcCoins, 'on');
   srv.close();
 });
 
-test('подписка → email: новый контакт Wix, новый счёт, +5 с idempotencyKey, ответ сразу (без ИИ), Telegram', async () => {
-  const s = setup();
-  s.service.handleMcFollow(p({ first_name: 'Аня', last_name: 'К' }));
-  const r = await say(s, 'вот моя почта anya@mail.com', { first_name: 'Аня', last_name: 'К' });
-  assert.equal(r.status, 'coins');
-  // пути Wix — как в share.js; secondary-id не используется
-  const paths = s.W.calls.map((c) => `${c.method} ${c.path.split('?')[0]}`);
-  assert.deepEqual(paths, ['POST /contacts/v4/contacts/query', 'POST /contacts/v4/contacts', 'GET /loyalty-accounts/v1/accounts/fetch-by', 'POST /loyalty-accounts/v1/accounts', `POST /loyalty-accounts/v1/accounts/${s.W.earned[0].account}/earn-points`,
-    // B2 (0.8.0): метка «Source: Instagram follow» — Find or Create Label + Label Contact
-    'POST /contacts/v4/labels', `POST /contacts/v4/contacts/${s.W.calls[1] && s.W.contacts.get('anya@mail.com')}/labels`,
-    // 0.8.0 раунд 7: участник сайта? (текст B2 без «ещё ₪20» для участников)
-    'POST /members/v1/members/query']);
-  assert.ok(!s.W.calls.some((c) => c.path.includes('secondary-id')));
-  assert.equal(s.W.calls[1].body.info.name.first, 'Аня');
-  assert.equal(s.W.calls[0].headers.Authorization, 'wix-key');
-  const e = s.W.earned[0];
-  assert.equal(e.amount, 5); assert.equal(e.description, 'Instagram follow bonus'); assert.equal(e.idempotencyKey, guidFrom('987654321follow'));
-  assert.equal(e.appId, '553c79f3-5625-4f38-b14b-ef7c0d1e87df');
-  const t = s.M.texts();
-  assert.equal(t.length, 1);
-  assert.match(t[0], /^Начислили 5 AVA Coins! Зарегистрируйтесь на сайте с этой почтой — и получите ещё ₪20: https:\/\/www\.anivea\.com\/ru\/account\/my-account\nAVA$/);
-  assert.equal(s.store.q.inboxRecent.all(1)[0].status, 'coins', 'ИИ это сообщение не обрабатывает');
-  assert.equal(s.N.tg.length, 1); assert.match(s.N.tg[0], /Instagram follow bonus.*\+5 AVA Coins/s); assert.match(s.N.tg[0], /anya@mail\.com/);
-  assert.match(s.N.tg[0], /contact created, loyalty account created/);
-});
-
-test('email без текста: язык — из приветствия; только email на английском имени → иврит; EN по тексту', async () => {
-  const s = setup();
-  s.W.contacts.set('dana@x.com', CID); s.W.accounts.set(CID, AID);
-  s.service.handleMcFollow(p({ first_name: 'Dana' }));
-  await say(s, 'dana@x.com');
-  assert.match(s.M.texts()[0], /^הוספנו לכם 5 AVA Coins! .*https:\/\/www\.anivea\.com\/he\/account\/my-account\nAVA$/s);
-  assert.equal(s.W.calls.filter((c) => c.method === 'POST' && c.path === '/contacts/v4/contacts').length, 0, 'контакт найден — не создаётся');
-  assert.equal(s.W.earned[0].account, AID);
-  const s2 = setup();
-  s2.service.handleMcFollow(p({ first_name: 'John' }));
-  await say(s2, 'sure, it is john@x.com', { first_name: 'John' });
-  assert.match(s2.M.texts()[0], /^We've added 5 AVA Coins! Sign up on our website with this email and get another ₪20: https:\/\/www\.anivea\.com\/account\/my-account\nAVA$/);
-});
-
-test('без ожидания подарка или без email — обычный ИИ; ожидание истекает через MC_PENDING_DAYS', async () => {
-  const s = setup();
-  let r = await say(s, 'my email is a@b.com');
-  assert.equal(r.status, 'stored', 'не ждём подарок — email обычное сообщение');
-  s.service.handleMcFollow(p());
-  r = await say(s, 'а сколько стоит съёмка?');
-  assert.equal(r.status, 'stored'); assert.equal(s.W.calls.length, 0);
-  s.now.add(15 * 24 * 3600e3);
-  r = await say(s, 'b@b.com');
-  assert.equal(r.status, 'stored', 'через 15 дней ожидание истекло');
-  assert.equal(s.W.earned.length, 0);
-});
-
-test('раз на Instagram-аккаунт и раз на email: повторная подписка, другой аккаунт с той же почтой — отказ', async () => {
-  const s = setup();
-  s.service.handleMcFollow(p({ first_name: 'Аня' }));
-  await say(s, 'anya@mail.com');
-  // тот же аккаунт: приветствие отдаём, но ждать email не будем
-  s.service.handleMcFollow(p({ first_name: 'Аня' }));
-  s.now.add(3600e3);
-  const r = await say(s, 'anya2@mail.com');
-  assert.equal(r.status, 'stored');
-  // другой аккаунт, та же почта
-  s.service.handleMcFollow(p({ id: '555', first_name: 'Аня' }));
-  const r2 = await say(s, 'ANYA@mail.com', { id: '555', first_name: 'Аня' });
-  assert.equal(r2.status, 'coins');
-  assert.equal(s.W.earned.length, 1, 'второго начисления нет');
-  const t = s.M.texts();
-  assert.match(t[t.length - 1], /^Подарок на эту почту уже был начислен раньше\. .*\/ru\/account\/my-rewards\nAVA$/s);
-  assert.match(s.N.tg[s.N.tg.length - 1], /follow bonus refused.*email already got it/s);
-  // отказ + вопрос в том же сообщении → и ИИ ответит
-  s.service.handleMcFollow(p({ id: '556', first_name: 'Аня' }));
-  const r3 = await say(s, 'anya@mail.com а можно прийти с собакой?', { id: '556', first_name: 'Аня' });
-  assert.equal(r3.status, 'stored');
-});
-
-test('MC_COINS=off: ничего не начисляется, Владу «начислить вручную», сообщение уходит ИИ', async () => {
-  const s = setup({ MC_COINS: 'off' });
-  s.service.handleMcFollow(p());
-  const r = await say(s, 'dana@x.com');
-  assert.equal(r.status, 'stored');
-  assert.equal(s.W.calls.length, 0); assert.equal(s.M.calls.length, 0);
-  assert.match(s.N.tg[0], /NOT awarded.*MC_COINS=off/s);
-});
-
-test('ошибка Wix: запись failed, клиенту «добавим в ближайшее время», Владу FAILED; повтор после ошибки возможен', async () => {
-  const s = setup();
-  s.W.fail = { path: 'earn-points', status: 403, text: 'no permission' };
-  s.service.handleMcFollow(p({ first_name: 'Аня' }));
-  await say(s, 'anya@mail.com');
-  assert.match(s.M.texts()[0], /^Спасибо! Почту получили — подарок добавим в ближайшее время\.\nAVA$/);
-  assert.match(s.N.tg[0], /FAILED.*award manually.*403/s);
-  assert.equal(s.store.q.coinsRecent.all(1)[0].status, 'failed');
-  s.W.fail = null;
-  // 0.8.0: повторная подписка того же аккаунта — приветствие уже было, второй раз не шлём и почту не ждём;
-  // после ошибки Влад начисляет вручную (Telegram FAILED → award manually)
-  assert.deepEqual(s.service.handleMcFollow(p({ first_name: 'Аня' })), { welcome: '', skip: true });
-  s.now.add(3600e3);
-  await say(s, 'anya@mail.com');
-  assert.equal(s.W.earned.length, 0);
-});
-
-test('сторис: email известен → +5 «Instagram story mention», второй раз за 30 дней — только спасибо; через 31 день — снова', async () => {
+test('сторис: email известен → +5 «Instagram story mention» (контакт и счёт Wix), второй раз за 30 дней — только спасибо; через 31 день — снова', async () => {
   const s = setup();
   s.W.contacts.set('anya@mail.com', CID); s.W.accounts.set(CID, AID);
-  s.service.handleMcFollow(p({ first_name: 'Аня' }));
-  await say(s, 'anya@mail.com');
-  s.now.add(24 * 3600e3);
+  s.store.q.kvSet.run('mcemail:mc:987654321', 'anya@mail.com');
   await s.service.handleMcStory(p({ first_name: 'Аня', last_input_text: 'other@mail.com' }));
-  assert.equal(s.W.earned.length, 2);
-  assert.equal(s.W.earned[1].description, 'Instagram story mention'); assert.equal(s.W.earned[1].amount, 5);
-  assert.equal(s.W.earned[1].idempotencyKey, guidFrom('987654321story2026-12-04'));
-  assert.match(s.M.texts()[1], /^Спасибо, что отметили AVA в сторис! Начислили вам 5 AVA Coins/);
+  assert.equal(s.W.earned.length, 1);
+  const paths = s.W.calls.map((c) => `${c.method} ${c.path.split('?')[0]}`);
+  assert.deepEqual(paths, ['POST /contacts/v4/contacts/query', 'GET /loyalty-accounts/v1/accounts/fetch-by', `POST /loyalty-accounts/v1/accounts/${AID}/earn-points`], 'без проверки истории за подписку, без меток и участников');
+  assert.equal(s.W.earned[0].description, 'Instagram story mention'); assert.equal(s.W.earned[0].amount, 5);
+  assert.equal(s.W.earned[0].idempotencyKey, guidFrom('987654321story2026-12-03'));
+  assert.equal(s.W.earned[0].appId, '553c79f3-5625-4f38-b14b-ef7c0d1e87df');
+  assert.match(s.M.texts()[0], /^Спасибо, что отметили AVA в сторис! Начислили вам 5 AVA Coins/);
+  assert.match(s.N.tg[0], /Instagram story mention.*\+5 AVA Coins/s);
   s.now.add(10 * 24 * 3600e3);
   await s.service.handleMcStory(p({ first_name: 'Аня' }));
-  assert.equal(s.W.earned.length, 2);
-  assert.match(s.M.texts()[2], /^Спасибо, что отметили AVA в сторис! 🤍\nAVA$/);
+  assert.equal(s.W.earned.length, 1);
+  assert.match(s.M.texts()[1], /^Спасибо, что отметили AVA в сторис! 🤍\nAVA$/);
   assert.match(s.N.tg[s.N.tg.length - 1], /story mention refused.*limit 1 per 30 days/s);
   s.now.add(21 * 24 * 3600e3);
   await s.service.handleMcStory(p({ first_name: 'Аня' }));
-  assert.equal(s.W.earned.length, 3);
+  assert.equal(s.W.earned.length, 2);
 });
 
 test('сторис: email неизвестен → спасибо + вопрос про почту; email → +5 за сторис; лимит и по email', async () => {
@@ -284,16 +194,6 @@ test('сторис: email неизвестен → спасибо + вопрос
   assert.equal(s.W.earned.length, 1);
 });
 
-test('подписка + сторис до email: одно сообщение с почтой → два начисления, ответ с суммой 10', async () => {
-  const s = setup();
-  s.service.handleMcFollow(p({ first_name: 'Аня' }));
-  await s.service.handleMcStory(p({ first_name: 'Аня' }));
-  await say(s, 'anya@mail.com');
-  assert.deepEqual(s.W.earned.map((e) => [e.description, e.amount]), [['Instagram follow bonus', 5], ['Instagram story mention', 5]]);
-  assert.match(s.M.texts()[1], /^Начислили 10 AVA Coins!/);
-  assert.equal(s.N.tg.filter((x) => /🪙/.test(x)).length, 2);
-});
-
 test('сторис без MC_COINS: спасибо, без начисления, Владу NOT awarded', async () => {
   const s = setup({ MC_COINS: 'off' });
   s.store.q.kvSet.run('mcemail:mc:987654321', 'a@b.com');
@@ -303,105 +203,26 @@ test('сторис без MC_COINS: спасибо, без начисления,
   assert.match(s.N.tg[0], /NOT awarded/);
 });
 
-// ---------- проверка истории Wix Loyalty перед бонусом за подписку (решение Влада 2.12: без задвоения) ----------
-const wixFollowTx = (o = {}) => ({ id: 't-ig', accountId: AID, transactionType: 'EARN', amount: 5, description: 'Followed on Instagram', createdDate: '2026-03-14T09:00:00Z', earnInfo: { appId: 'wix-loyalty', activityType: 'social_media_channel_followed', followedSocialMedia: { channel: 'INSTAGRAM' } }, ...o });
-
-test('followTx: правило Wix (followedSocialMedia / activityType), наше «Instagram follow bonus»; прочее — нет', () => {
-  assert.deepEqual(followTx(wixFollowTx()), { source: 'wix', channel: 'INSTAGRAM', at: '2026-03-14' });
-  assert.equal(followTx(wixFollowTx({ earnInfo: { followedSocialMedia: { channel: 'FACEBOOK' } } })).channel, 'FACEBOOK', 'любой канал');
-  assert.equal(followTx(wixFollowTx({ earnInfo: { activityType: 'social_media_channel_followed' } })).source, 'wix', 'без followedSocialMedia — по activityType');
-  assert.equal(followTx({ transactionType: 'EARN', description: 'Instagram follow bonus', earnInfo: {} }).source, 'ours');
-  assert.equal(followTx({ transactionType: 'EARN', idempotencyKey: 'k1', earnInfo: {} }, { idem: 'k1' }).source, 'ours');
-  assert.equal(followTx({ transactionType: 'EARN', description: 'Instagram story mention', earnInfo: { activityType: 'manual' } }), null);
-  assert.equal(followTx({ transactionType: 'EARN', earnInfo: { activityType: 'bookings/BookingConfirmed' } }), null);
-  assert.equal(followTx(wixFollowTx({ transactionType: 'REDEEM' })), null);
-});
-
-test('подписка: в Wix уже есть бонус «Подписка в соцсетях» → не начисляем, «бонус у вас уже есть», Telegram ⛔ (Wix)', async () => {
+test('сторис: email в ответ с вопросом — начисление и ИИ; ошибка Wix — «добавим в ближайшее время», Telegram FAILED', async () => {
   const s = setup();
-  s.W.contacts.set('anya@mail.com', CID); s.W.accounts.set(CID, AID);
-  s.W.tx.push({ id: 't-b', accountId: AID, transactionType: 'EARN', amount: 1, earnInfo: { activityType: 'bookings/BookingConfirmed' } }, wixFollowTx());
-  s.service.handleMcFollow(p({ first_name: 'Аня' }));
-  const r = await say(s, 'anya@mail.com');
-  assert.equal(r.status, 'coins');
-  const qc = s.W.calls.find((c) => c.path === '/loyalty-transactions/v1/loyalty-transactions/query');
-  assert.deepEqual(qc.body.query.filter, { accountId: { $eq: AID }, transactionType: { $eq: 'EARN' } });
-  assert.equal(s.W.earned.length, 0, 'начисления нет');
-  assert.deepEqual(s.M.texts(), ['Бонус за подписку у вас уже есть 🙂 Баланс можно посмотреть в личном кабинете на сайте: https://www.anivea.com/ru/account/my-rewards\nAVA']);
-  assert.equal(s.N.tg.length, 1); assert.match(s.N.tg[0], /⛔ <b>already got follow bonus \(Wix\)<\/b>.*INSTAGRAM.*2026-03-14/s);
-  const row = s.store.q.coinsRecent.all(1)[0];
-  assert.equal(row.status, 'refused'); assert.match(row.error, /wix: wix INSTAGRAM 2026-03-14/);
-  // запись refused не блокирует аккаунт навсегда в нашей таблице, но Wix-история снова остановит
-  assert.equal(s.store.q.coinsFollowByKey.get('mc:987654321'), undefined);
-});
-
-test('подписка: в Wix уже было наше «Instagram follow bonus» (на 2-й странице истории) → отказ; HE текст', async () => {
-  const s = setup();
-  s.W.pageSize = 2;
-  s.W.contacts.set('dana@x.com', CID); s.W.accounts.set(CID, AID);
-  for (let i = 0; i < 3; i++) s.W.tx.push({ id: `t${i}`, accountId: AID, transactionType: 'EARN', amount: 1, earnInfo: { activityType: 'bookings/BookingConfirmed' } });
-  s.W.tx.push({ id: 't-other', accountId: 'ffffffff-bbbb-4ccc-8ddd-eeeeeeeeeeee', transactionType: 'EARN', description: 'Instagram follow bonus' });
-  s.W.tx.push({ id: 't-ours', accountId: AID, transactionType: 'EARN', amount: 5, description: 'Instagram follow bonus', createdDate: '2026-11-01T10:00:00Z', earnInfo: { appId: 'x' } });
-  s.service.handleMcFollow(p({ first_name: 'דנה' }));
-  await say(s, 'dana@x.com', { first_name: 'דנה' });
-  assert.equal(s.W.earned.length, 0);
-  const pages = s.W.calls.filter((c) => c.path === '/loyalty-transactions/v1/loyalty-transactions/query');
-  assert.equal(pages.length, 2); assert.equal(pages[1].body.query.cursorPaging.cursor, '1'); assert.equal(pages[1].body.query.filter, undefined, 'с курсором фильтр не передаётся');
-  assert.match(s.M.texts()[0], /^בונוס המעקב כבר נמצא אצלכם 🙂 .*\/he\/account\/my-rewards\nAVA$/s);
-  assert.match(s.N.tg[0], /already got follow bonus \(Wix\).*earlier «Instagram follow bonus».*2026-11-01/s);
-});
-
-test('подписка: история чистая (только другие начисления) → +5; новый счёт — историю не запрашиваем', async () => {
-  const s = setup();
-  s.W.contacts.set('anya@mail.com', CID); s.W.accounts.set(CID, AID);
-  s.W.tx.push({ id: 't-b', accountId: AID, transactionType: 'EARN', amount: 20, description: 'Sign up', earnInfo: { activityType: 'members/MemberCreated' } });
-  s.service.handleMcFollow(p({ first_name: 'Аня' }));
-  await say(s, 'anya@mail.com');
-  assert.equal(s.W.earned.length, 1); assert.match(s.M.texts()[0], /^Начислили 5 AVA Coins!/);
-  const s2 = setup();
-  s2.service.handleMcFollow(p({ first_name: 'Аня' }));
-  await say(s2, 'new@mail.com');
-  assert.equal(s2.W.earned.length, 1);
-  assert.ok(!s2.W.calls.some((c) => c.path.startsWith('/loyalty-transactions')), 'счёт только что создан — истории нет');
-});
-
-test('подписка: историю Loyalty прочитать не удалось → не начисляем, клиенту «добавим», Telegram ⚠️ award manually after check', async () => {
-  const s = setup();
-  s.W.contacts.set('anya@mail.com', CID); s.W.accounts.set(CID, AID);
-  s.W.fail = { path: '/loyalty-transactions', status: 403, text: 'missing LOYALTY.READ_TRANSACTIONS' };
-  s.service.handleMcFollow(p({ first_name: 'Аня' }));
-  await say(s, 'anya@mail.com');
-  assert.equal(s.W.earned.length, 0, 'лучше недоначислить, чем задвоить');
-  assert.deepEqual(s.M.texts(), ['Спасибо! Почту получили — подарок добавим в ближайшее время.\nAVA']);
-  assert.equal(s.N.tg.length, 1); assert.match(s.N.tg[0], /⚠️ <b>Instagram follow bonus NOT awarded<\/b>.*Award manually after check.*403/s);
-  const row = s.store.q.coinsRecent.all(1)[0];
-  assert.equal(row.status, 'failed'); assert.match(row.error, /^check: Wix 403/);
-});
-
-test('история не дочитана (больше 10 страниц) или ответ без loyaltyTransactions → ошибка проверки, не начисляем', async () => {
-  const s = setup();
-  s.W.pageSize = 1;
-  s.W.contacts.set('anya@mail.com', CID); s.W.accounts.set(CID, AID);
-  for (let i = 0; i < 12; i++) s.W.tx.push({ id: `t${i}`, accountId: AID, transactionType: 'EARN', amount: 1, earnInfo: {} });
-  s.service.handleMcFollow(p({ first_name: 'Аня' }));
-  await say(s, 'anya@mail.com');
-  assert.equal(s.W.earned.length, 0);
-  assert.match(s.N.tg[0], /Award manually after check.*не дочитана/s);
-  const L = createLoyalty({ apiKey: 'k', siteId: 's', base: 'https://wix.test', appId: 'a' }, async () => new Response('{}', { status: 200 }));
-  await assert.rejects(L.earnTransactions(AID), /нет loyaltyTransactions/);
-});
-
-test('подписка + сторис, в Wix уже бонус за подписку → сторис +5 начисляется, за подписку отказ; два ответа', async () => {
-  const s = setup();
-  s.W.contacts.set('anya@mail.com', CID); s.W.accounts.set(CID, AID);
-  s.W.tx.push(wixFollowTx());
-  s.service.handleMcFollow(p({ first_name: 'Аня' }));
   await s.service.handleMcStory(p({ first_name: 'Аня' }));
-  await say(s, 'anya@mail.com');
-  assert.deepEqual(s.W.earned.map((e) => [e.description, e.amount]), [['Instagram story mention', 5]]);
-  const t = s.M.texts();
-  assert.match(t[1], /^Спасибо, что отметили AVA в сторис! Начислили вам 5 AVA Coins/);
-  assert.match(t[2], /^Бонус за подписку у вас уже есть/);
-  assert.equal(s.N.tg.filter((x) => /🪙/.test(x)).length, 1);
-  assert.equal(s.N.tg.filter((x) => /already got follow bonus \(Wix\)/.test(x)).length, 1);
+  const r = await say(s, 'anya@mail.com а можно прийти с собакой?', { first_name: 'Аня' });
+  assert.equal(r.status, 'stored', 'в тексте вопрос — ИИ тоже ответит');
+  assert.equal(s.W.earned.length, 1);
+  const f = setup();
+  f.W.fail = { path: 'earn-points', status: 403, text: 'no permission' };
+  await f.service.handleMcStory(p({ first_name: 'Аня' }));
+  await say(f, 'anya@mail.com', { first_name: 'Аня' });
+  assert.match(f.M.texts()[1], /^Спасибо! Почту получили — подарок добавим в ближайшее время\.\nAVA$/);
+  assert.match(f.N.tg.at(-1), /FAILED.*award manually.*403/s);
+  assert.equal(f.store.q.coinsRecent.all(1)[0].status, 'failed');
+});
+
+test('сторис гостя Spot без настроенного Spot (SPOT_URL пуст) → спасибо + Telegram «award manually», почту не спрашиваем', async () => {
+  const s = setup();
+  s.store.q.spotScan.run({ mc: '987654321', at: '2026-12-03T12:00:00.000Z' });
+  await s.service.handleMcStory(p({ first_name: 'Аня' }));
+  assert.match(s.M.texts()[0], /^Спасибо, что отметили AVA в сторис! 🤍\nAVA$/);
+  assert.match(s.N.tg[0], /Spot story coins NOT awarded — award manually/);
+  assert.equal(s.W.calls.length, 0);
 });

@@ -405,12 +405,13 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
 
   // бонусы Instagram (подписка, сторис) — server/mcCoins.js; B3 ставит воронка (server/mcSpot.js)
   const coins = createMcCoins({ cfg, q, now, log, notifier, loyalty, mcId, sendMc: (...a) => sendMc(...a),
-    onFollowAwarded: (key, email, lang) => spot.planB3(key, email, lang) });
+    // сторис гостя Spot (скан за 7 дней) начисляет ava-spot-server по почте гостя
+    isSpotGuest: (key) => spot.recentScan(key), spotStory: (mc) => spotStatusApi.story(mc) });
   // воронка A «гость Spot через Instagram» + B3 — server/mcSpot.js
   const spotStatusApi = spotApi || createSpotApi({ url: (MC.spot || {}).url, token: cfg.INTERNAL_TOKEN });
-  const spot = createMcSpot({ cfg, q, now, log, notifier, loyalty, spotApi: spotStatusApi,
+  const spot = createMcSpot({ cfg, q, now, log, notifier, spotApi: spotStatusApi,
     send: (key, text, buttons, why) => sendMcCard(key, text, buttons, why, 'spot'),
-    humanActive: (key) => humanActive(key), isStop, mcMeta, signupLink: (l) => coins.signupLink(l) });
+    humanActive: (key) => humanActive(key), isStop, mcMeta });
 
   // ---------- ManyChat: новый подписчик (/mc/follow) ----------
   // Синхронно: ManyChat ждёт текст приветствия в ответе External Request (Response mapping → поле ava_welcome).
@@ -428,7 +429,6 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   // scan/click — действие человека в Direct (Ref-ссылка, нажатие кнопки): открывают окно 24 ч
   function handleSpotScan(m) {
     saveMcMeta(m);
-    coins.dropFollow(m.key); // гость Spot: ожидание бонуса за подписку снимается (его подарок — SPOT50)
     if (MC.spot && MC.spot.mode !== 'off') q.chatUpsert.run({ phone: m.key, inb: iso(), echo: null, out: null });
     return spot.onScan(m);
   }
@@ -469,8 +469,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     try { spotRes = spot.onInbound(key, m.text); } catch (e) { log('error', `Spot: ${e.message}`, ctx); }
     if (spotRes && spotRes.done) spotRes.done.catch(() => {});
     // ответ на предложение времени (A4 / A3+) — только черновик Владу, даже при MC_AI=auto
-    // гость Spot (скан за 7 дней) — без бонуса за подписку и B2; сторис — как обычно
-    const bonus = coins.onInbound(key, m.text, meta, { noFollow: spot.recentScan(key) });
+    const bonus = coins.onInbound(key, m.text, meta); // email для бонуса за сторис
     if (bonus && !bonus.toAi) {
       const id = q.inboxAdd.run(iso(), key, m.text, null, 'coins').lastInsertRowid;
       log('info', `ManyChat ${m.channel}: email для бонуса — без ИИ`, ctx);

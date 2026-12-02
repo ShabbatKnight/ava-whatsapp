@@ -80,15 +80,13 @@ function loadConfig(env = process.env) {
         mode: String(env.MC_COINS || 'off').toLowerCase() === 'on' ? 'on' : 'off',
         followAmount: Number(env.MC_FOLLOW_COINS || 5),
         storyAmount: Number(env.MC_STORY_COINS || 5),
-        signupAmount: Number(env.MC_SIGNUP_COINS || 20),   // только для текста («ещё ₪20 за регистрацию»)
+        signupAmount: Number(env.MC_SIGNUP_COINS || 20),
+        followPromo: String(env.MC_FOLLOW_PROMO || 'IG25').trim(), // B1: код коинов в ссылке регистрации (CMS PromoOffers, как SPOT50)
         storyDays: Number(env.MC_STORY_DAYS || 30),        // сторис: не чаще раза в N дней на человека (Instagram-аккаунт и email)
         pendingDays: Number(env.MC_PENDING_DAYS || 14),    // сколько ждать email после приветствия / сторис
         signupPath: env.MC_SIGNUP_PATH || '/account/my-account',
         rewardsPath: env.MC_REWARDS_PATH || '/account/my-rewards',
         appId: env.MC_LOYALTY_APP_ID || '553c79f3-5625-4f38-b14b-ef7c0d1e87df', // как в галереях («начислено вручную»)
-        followLabel: env.MC_FOLLOW_LABEL || 'Source: Instagram follow', // метка контакта Wix при B2 (Find or Create Label)
-        b3Hours: Number(env.MC_B3_HOURS || 20),            // B3 «ещё ₪20 ждут» — через N ч после email (по правилам времени A3/A4)
-        b3MinHours: Number(env.MC_B3_MIN_HOURS || 6),      // B3 не раньше email + 6 ч (иначе пропуск)
       },
       // Воронка A «гость Spot через Instagram» (спецификация 2.12.2026): /mc/spot/scan, /mc/spot/click, /mc/spot/registered.
       // off (по умолчанию) — входы отвечают 200 и ничего не делают; dry — всё считается и пишется в журнал, но не отправляется; on — работает.
