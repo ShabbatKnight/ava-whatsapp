@@ -76,7 +76,7 @@ CREATE INDEX IF NOT EXISTS learned_rules_status ON learned_rules(status, id);
 CREATE TABLE IF NOT EXISTS mc_spot (
   mc TEXT PRIMARY KEY, scan_at TEXT, click_at TEXT, last_at TEXT, reg_at TEXT,
   event_id TEXT, name TEXT, lang TEXT, gallery_url TEXT, gift_url TEXT, closes_at TEXT, email_opt_out INTEGER DEFAULT 0,
-  stopped_at TEXT, stop_reason TEXT, replied_a4_at TEXT, name_conflict INTEGER DEFAULT 0, updated_at TEXT NOT NULL
+  stopped_at TEXT, stop_reason TEXT, replied_a4_at TEXT, name_conflict INTEGER DEFAULT 0, gift_deadline TEXT, marketing INTEGER DEFAULT 1, updated_at TEXT NOT NULL
 );
 -- серверные сообщения воронок A (A1n, A2n, A3, A4) и B (B3). key UNIQUE (spot:<mc>:<step> / follow:<mc>:B3) — раз на гостя;
 -- status: scheduled | sending | sent | dry | skipped | cancelled | failed. sending ставится ДО отправки.
@@ -94,7 +94,8 @@ CREATE TABLE IF NOT EXISTS links (
 `);
 
   // миграция: колонка name_conflict (базы, созданные ранними сборками 0.8.0)
-  if (!db.prepare('PRAGMA table_info(mc_spot)').all().some((c) => c.name === 'name_conflict')) db.exec('ALTER TABLE mc_spot ADD COLUMN name_conflict INTEGER DEFAULT 0');
+  const spotCols = db.prepare('PRAGMA table_info(mc_spot)').all().map((c) => c.name);
+  for (const [c, def] of [['name_conflict', 'INTEGER DEFAULT 0'], ['gift_deadline', 'TEXT'], ['marketing', 'INTEGER DEFAULT 1']]) if (!spotCols.includes(c)) db.exec(`ALTER TABLE mc_spot ADD COLUMN ${c} ${def}`);
 
   const q = {
     insertSend: db.prepare(`INSERT OR IGNORE INTO sends (key,kind,ref,phone,lang,template,params,button,meta,status,send_at,created_at,updated_at)
@@ -175,8 +176,8 @@ CREATE TABLE IF NOT EXISTS links (
     // STOP навсегда — и до первого скана (строка создаётся)
     spotStopAny: db.prepare(`INSERT INTO mc_spot (mc,stopped_at,stop_reason,updated_at) VALUES (?,?,?,?)
       ON CONFLICT(mc) DO UPDATE SET stopped_at=COALESCE(stopped_at,excluded.stopped_at), stop_reason=COALESCE(stop_reason,excluded.stop_reason), updated_at=excluded.updated_at`),
-    spotReg: db.prepare(`INSERT INTO mc_spot (mc,reg_at,event_id,name,lang,gallery_url,gift_url,closes_at,email_opt_out,updated_at)
-      VALUES (@mc,@reg_at,@event_id,@name,@lang,@gallery_url,@gift_url,@closes_at,@opt,@now)
+    spotReg: db.prepare(`INSERT INTO mc_spot (mc,reg_at,event_id,name,lang,gallery_url,gift_url,closes_at,email_opt_out,marketing,gift_deadline,updated_at)
+      VALUES (@mc,@reg_at,@event_id,@name,@lang,@gallery_url,@gift_url,@closes_at,@opt,@marketing,@gift_deadline,@now)
       ON CONFLICT(mc) DO UPDATE SET
         -- то же событие (повтор формы): первая регистрация побеждает; другое имя → name_conflict (тексты без имени)
         name_conflict=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id
@@ -187,6 +188,8 @@ CREATE TABLE IF NOT EXISTS links (
         gift_url=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN COALESCE(gift_url,@gift_url) ELSE @gift_url END,
         closes_at=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN COALESCE(closes_at,@closes_at) ELSE @closes_at END,
         email_opt_out=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN MAX(email_opt_out,@opt) ELSE @opt END,
+        marketing=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN MIN(COALESCE(marketing,1),@marketing) ELSE @marketing END,
+        gift_deadline=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN gift_deadline ELSE @gift_deadline END, -- дедлайн — от первой регистрации
         replied_a4_at=CASE WHEN event_id IS @event_id THEN replied_a4_at ELSE NULL END,
         reg_at=CASE WHEN event_id IS @event_id THEN COALESCE(reg_at,@reg_at) ELSE @reg_at END,
         event_id=@event_id, updated_at=@now`),

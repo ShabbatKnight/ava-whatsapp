@@ -306,7 +306,7 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 
    URL-кнопка «לגלריה 📸» → `https://spot.anivea.com/s/ICSV2HTT?mc={{contact_id}}&src=ig` (Contact Id подставляется как переменная).
 6. Переименовать автоматизацию (убрать «Untitled»), Publish.
-7. Railway → ava-whatsapp → Variables: `SPOT_URL=https://spot.anivea.com`, `MC_SPOT=dry` (проверка: в журнале и Telegram «[dry] Spot A3», ничего не уходит) → затем `MC_SPOT=on`. В Spot: `WA_URL` и `WA_INTERNAL_TOKEN` (то же значение, что в ava-whatsapp) — вставляет Влад.
+7. Railway → ava-whatsapp → Variables: `SPOT_URL=https://spot.anivea.com`, при желании `MC_SPOT_INTRO_URL` (по умолчанию рилс студии), `MC_SPOT=dry` (проверка: в журнале и Telegram «[dry] Spot A3», ничего не уходит) → затем `MC_SPOT=on`. В Spot: `WA_URL` и `WA_INTERNAL_TOKEN` (то же значение, что в ava-whatsapp) — вставляет Влад.
 
 ### Настройка ManyChat для бонусов (делает Влад)
 
@@ -329,78 +329,31 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 
 **Г. Проверка (по «да» Влада).** `MC_COINS=off`: подписаться тестовым аккаунтом → приветствие → ответить почтой → в Telegram «⏸ NOT awarded». Затем `MC_COINS=on` → повтор с другим тестовым аккаунтом → 🪙 в Telegram, +5 в Wix Loyalty у контакта, ответ в директе.
 
-## Воронка Spot × Instagram и B3 (0.8.0)
+## Воронка Spot × Instagram и B3 (0.8.0, состояние после раунда 7)
 
-Спецификация 2.12.2026 (воронки A и B). Код — `server/mcSpot.js` (правила времени `slotFor`, тексты, планировщик), таблицы `mc_spot` (один ряд на контакт ManyChat) и `mc_jobs` (серверные сообщения, `key` UNIQUE `spot:<mc>:<A1n|A2n|A3|A4>` / `follow:<mc>:B3`, статус `sending` ставится до отправки). Выключатель `MC_SPOT=off|dry|on` (по умолчанию off: входы отвечают 200 и ничего не делают; dry — всё планируется и пишется в журнал, A3/A4 — строка в Telegram, но ManyChat не вызывается).
+Спецификация воронок от 2.12.2026 (`funnel-spec.md`, разделы 1–12; раунд 7 — решения Влада 2.12 22:00 заменяют прежнее). Код — `server/mcSpot.js` (чистые `slotFor`, `spotChainTimes`, `chainBounds`, `e1AtFor`; тексты; планировщик), таблицы `mc_spot` (одна строка на контакт ManyChat) и `mc_jobs` (серверные сообщения: `key` UNIQUE, статус `sending` ставится до отправки). Выключатель `MC_SPOT=off|dry|on` (по умолчанию off: скан пишется — он нужен для подавления приветствия, — но сообщения не планируются; dry — всё планируется и пишется в журнал, A3/A4 — строка в Telegram, ManyChat не вызывается).
 
 **Входы.**
-- `POST /mc/spot/scan` (External Request в начале A1, `X-AVA-Key`=`MC_SECRET`, тело `{"id": "{{contact_id}}"}` или Full Contact Data) → spot_ig, окно 24 ч, A1n через `MC_SPOT_A1N_MIN`=15 мин. Ответ `200 {}`.
-- `POST /mc/spot/click` (External Request на кнопке «עקבתי ✓ לתמונות» перед A2) → отмена A1n, A2n через `MC_SPOT_A2N_MIN`=30 мин. Ответ `200 {}`.
-- `POST /mc/spot/registered` (ava-spot-server, `Authorization: Bearer WA_INTERNAL_TOKEN`), тело `{ mc, eventId, name, lang, galleryUrl, giftUrl, closesAt, regAt, emailOptOut }` → отмена A1n/A2n, A3 и A4 → `{ ok, duplicate, A3:{status,at,reason}, A4:{…} }`. Неверный `mc` (не цифры / > 20) — 400. Повтор — расписание не меняется.
+- `POST /mc/spot/scan` (External Request в начале A1, `X-AVA-Key`=`MC_SECRET`, тело `{"id": "{{contact_id}}"}`) → spot_ig, окно 24 ч, A1i, проверка REC. Ответ `200 {}`.
+- `POST /mc/spot/click` (External Request на кнопке «עקבתי ✓ לתמונות» перед A2) → окно 24 ч, REC через 90 мин. Ответ `200 {}`.
+- `POST /mc/spot/registered` (ava-spot-server, `Authorization: Bearer WA_INTERNAL_TOKEN`), тело `{ mc, eventId, name, lang, galleryUrl, giftUrl, closesAt, regAt, emailOptOut, marketing, giftDeadline }` → A3 и A4 → `{ ok, duplicate, deadline, A3:{status,at,reason}, A4:{…} }`. Неверный `mc` — 400. Повтор того же события ничего не перезаписывает (первая регистрация побеждает; другое имя → тексты без имени).
+- Перед A3/A4 и в REC — `GET ${SPOT_URL}/api/spot/mc-status?mc=` (Bearer): `{ registered, eventId, claimed, booked, unsub, emailOptOut, marketing, giftDeadline, closesAt, name, lang, galleryUrl, giftUrl, regAt }`.
 
-**Расписание (раунд 1 проверки).** A1n/A2n — 09:00–22:00, шаббат можно. A3, A4, B3 — 10:00–20:00, без шаббата (пт 14:00 – сб 20:00) и Йом Кипура. Окно = T_last + 24 ч − 30 мин (T_last — скан, нажатие или сообщение в `/mc/inbound`).
-- **A3** = T_reg + 4 ч, но в тот же календарный день, что регистрация: вне часов — ближайшее позже, иначе последнее раньше (≥ T_reg + 1 ч). Не выходит в тот же день → **A3+**: следующий день не раньше 12:00, текст A3 + вопрос о времени (как в A4, без приветствия); A4 тогда не планируется. `booked === true` в mc-status → A3+ уходит как обычный A3.
-- **A4** = как можно позже в окне: windowEnd − 45 мин (`MC_SPOT_A4_BEFORE_END_MIN`), ближайшее разрешённое раньше, а если нет — самое раннее в окне до windowEnd − 15 мин (раунд 6); не в день A3; ≥ A3 + 3 ч; в день письма цепочки — не раньше письма + 45 мин (раунд 5; было «≥ 10:30 в день e1»). Иначе пропуск. Сообщение гостя переносит A4 от нового windowEnd (и возвращает A3, если тот был пропущен из-за окна). `booked === true` → A4 не шлём.
-- Ключи «раз на гостя»: A1n/A2n — `spot:<mc>:<день скана>:<шаг>` (на визит), A3/A4 — `spot:<mc>:<eventId>:<шаг>` (на событие): новый визит в другое событие проходит воронку заново. Просроченные A1n/A2n (> 30 мин) и B3 (> 2 ч) не досылаются; A3/A4 (> 2 ч) перепланируются на остаток окна (раунд 3).
-- Пропуски пишутся в `mc_jobs.reason`. STOP/הסר/стоп и передача Владу отменяют A3/A4/B3. Перед A3/A4 — `GET ${SPOT_URL}/api/spot/mc-status?mc=` (Bearer `WA_INTERNAL_TOKEN`): не зарегистрирован / отписан — пропуск; `claimed` выбирает вариант; `booked` — см. выше; ошибка — повтор через 10 мин, пока открыто окно. Ответ на A4 или A3+ → Telegram «Spot guest replied to slot offer».
+**Сообщения.** Шаббата для DM нет (Spot работает и в шаббат); часы — 10:00–20:00, знакомство — 09:00–22:00 в день визита; Йом Кипур — как везде.
+- **A1i «знакомство»** — скан + 60 мин (`MC_SPOT_INTRO_MIN`), всем сканировавшим (даже нажавшим и зарегистрированным), раз на визит, только в день визита. Текст HE + EN (спец. 12.2), без кнопки, последней строкой — ссылка `MC_SPOT_INTRO_URL` (по умолчанию рилс студии `https://www.instagram.com/reel/DdUUeIlAeRx/`; явно пустая переменная — A1i не планируется). В паузе 3 ч не считается. A1n/A2n удалены.
+- **Дедлайн подарка ₪50** гостю из Instagram: `giftDeadline` из Spot, иначе T_reg + 24 ч (`MC_SPOT_GIFT_HOURS`).
+- **A3** = T_reg + 4 ч в день регистрации (позже, иначе раньше); нижние границы: T_reg + 1 ч (в пятницу + 35 мин — после d0), прошлое серверное сообщение + 3 ч, сообщение гостя + 30 мин. В тот же день не выходит — следующий день (≥ 12:00 в день e1, ≥ e1 + 30 мин), иначе день e1 ≥ e1 + 60 мин, иначе пропуск. Вторая строка — подарок с дедлайном «до HH:MM» («завтра»/«מחר»/«tomorrow», если дедлайн не в день отправки). claimed, отказ от писем или A3 после дедлайна — без строки и кнопки подарка. Любой перенос A3 (не то время, пауза 3 ч, свежее сообщение, Spot недоступен, простой сервиса) — пересчёт через `planA3` с тем же дедлайном.
+- **A4 — последнее напоминание о дедлайне**: желаемо дедлайн − 75 мин; допустимо [max(A3 + 3 ч, письмо цепочки + 45 мин, 10:00, следующий день после A3), min(дедлайн − 30 мин, windowEnd − 15 мин)]; ближайшее к желаемому в обе стороны (при равенстве — позднее); не помещается — пропуск. «Ещё около N ч» (вниз; 1 — единственное число; < 1 ч — «меньше часа»), кнопка «לקבל ₪50 🎁 / Claim ₪50 🎁 / Забрать ₪50 🎁» → giftUrl + `c=dm-a4`. Не уходит при claimed, booked, отказе от писем, закрытой галерее. Ответ гостя — обычный ИИ-режим (без принудительного черновика и Telegram).
+- **Письма цепочки Spot** (`spotChainTimes`, как `due()` в spotChain.js): e1 ≥ max(день события + 1 10:00, T_reg + 12 ч); e2 ≥ max(день 3 10:00, e1 + 40 ч) — только при `marketing && !emailOptOut`; e3 ≥ max(closesAt − 2 дня, прошлое + 40 ч). Часы 10–20; шаббат писем не учитывается (у Spot `SPOT_CHAIN_SHABBAT=off`; `MC_SPOT_CHAIN_SHABBAT=on` вернёт учёт). В день письма DM не раньше письма + 15 + 30 мин. День события — из `eventId` (`YYYY-MM-DD-<точка>`).
+- **REC**: через 90 мин после скана/нажатия, если `/mc/spot/registered` не пришёл, — mc-status; регистрация этого визита (`regAt` > скан − 10 мин) → восстановление (с `emailOptOut`, `marketing`, `giftDeadline`) и план A3/A4.
+- Окно 24 ч − 30 мин от последнего действия гостя; STOP — навсегда (в том числе до первого скана); передача Владу отменяет A3/A4/B3; новый визит в другой день отменяет A3/A4 прошлого события; ключи: A1i/REC — на визит, A3/A4 — на событие. Просроченные A1i (> 30 мин) и B3 (> 2 ч) не досылаются; A3/A4 перепланируются. Между A3, A4 и B3 одного контакта ≥ 3 ч (в on считаются только `sent`).
+- В истории чата все серверные сообщения — исходящие (`source='spot'`). Иврит: строка с латинским именем начинается с U+200F; первая буква имени — заглавная (кроме иврита).
 
-**Раунд 2 (ревью).**
-- A3: если в тот же день A3 ставится, но A4 по правилам не помещается — A3 уходит как **A3+** (с вопросом) в тот же день, A4 нет. В пятницу нижняя граница A3 = T_reg + 30 мин (`MC_SPOT_A3_FRI_MIN`), в остальные дни — 1 ч.
-- **День e1** — как в spotChain (формула повторена, другой репозиторий): первое разрешённое время (10–20, без шаббата) ≥ max(день события + 1 в 10:00, T_reg + 12 ч); день события — из `eventId` (`YYYY-MM-DD-<точка>`), иначе день регистрации. От него — «A3 ≥ 12:00» в этот день; A4 — по правилу близости к письмам цепочки (раунд 5). Функции `e1AtFor` / `e1DayFor`, тесты «М6», «Р4-5».
-- `emailOptOut` (или `unsub` в mc-status) → A3 только с кнопкой галереи (без строки и кнопки подарка), A4 и вопрос не шлём.
-- Повтор `/mc/spot/registered` того же `eventId` не перезаписывает имя, язык, ссылки (первая регистрация побеждает); другое имя → `name_conflict`, тексты без имени. Новое событие — данные заменяются.
-- Перед любой отправкой: просрочка > 30 мин (A1n/A2n) / 2 ч (B3) — не досылаем, A3/A4 — перепланируем (раунд 3); сейчас нельзя (ночь, шаббат) — перенос на ближайшее разрешённое в окне, нет — пропуск. Повтор после недоступного Spot — тоже через `slotFor(dir:'forward')` до конца окна.
-- Если перед A1n/A2n mc-status говорит `registered` (новое событие), а `/mc/spot/registered` не приходил — данные (eventId, regAt, name, lang, galleryUrl, giftUrl, closesAt) берутся из mc-status, A3/A4 планируются как обычно.
-- Ответ на A4 или A3+ → Telegram (язык гостя, «Window closes Tue 8.12 10:20 (Israel) · in 23h30m», ссылка записи `SITE_URL/<lang>/book-online`) и **только черновики** Владу, даже при `MC_AI=auto`: флаг `mcforcedraft:` держится 24 ч или до ответа Влада / передачи диалога (раунд 3). При `MC_AI=off` — как обычно (без ИИ). В режиме dry (предложение реально не уходило) — ни Telegram, ни флага.
-- Иврит: строка, начинающаяся с латиницы/имени, получает U+200F; латинское имя в нижнем регистре пишется с заглавной. A1n/A2n (HE + EN) — без RLM.
-- `parseInbound`: id до 20 цифр (как `mc` у Spot).
-- **Quick reply «כן 🙂» к A4/A3+ не сделан:** по документации ManyChat Dynamic Block (раздел каналов) для Instagram быстрые ответы — только типов `content`/`node`/`flow`, `dynamic_block_callback` для Instagram не указан. Вариант на будущее — quick reply `flow` на флоу ManyChat, который вызывает External Request (нужен Flow ID, делается руками).
+**Воронка B.** `/mc/follow` → `{welcome, lang, skip}`; `skip: true` (пустой welcome) — гостю Spot (скан < 7 дней), аккаунту с бонусом за подписку и при повторной подписке. Гость Spot не получает бонус за подписку и B2: ожидание снимается при скане, email в Direct не начисляет за подписку (сторис — как обычно: storyAsk / storyAwarded). B2: начисление + метка Wix `Source: Instagram follow` (ошибка метки не ломает начисление); если email уже участник сайта (Wix Members) — текст без «зарегистрируйтесь — ещё ₪20», со ссылкой на кабинет, и B3 не ставится; проверка недоступна — прежний текст. B3 (под `MC_COINS=on`): email + 20 ч, не раньше email + 6 ч, по правилам времени, только не-участнику (проверить нельзя — не шлём), не гостю Spot; ссылка с `utm_source=instagram&utm_medium=instagram&utm_campaign=follow-b3`.
 
-**Раунд 3 (второе ревью).**
-- Восстановление из mc-status сохраняет `emailOptOut`; `emailOptOut` или `unsub` в статусе → A3 только с галереей, A4 нет.
-- A1n/A2n — только в день визита до 22:00 (`MC_SPOT_VISIT_HOURS`) и в окне, через ночь не переносятся (кнопка ведёт на форму текущего события).
-- STOP сохраняется навсегда, в том числе до первого скана (строка `mc_spot` со `stopped_at`): ни A1n/A2n, ни A3/A4, ни проверки восстановления.
-- A3+ на следующий день: если настоящий день e1 (`e1DayFor`) другой, ограничение «≥ 12:00» действует и в нём (`slotFor` принимает несколько дней `e1`).
-- Пятница: A3 ≥ T_reg + 35 мин (`MC_SPOT_A3_FRI_MIN`, `MC_SPOT_RECOVER_MIN`, `MC_SPOT_A3_AFTER_IN_MIN`, `MC_B3_MIN_HOURS`, `MC_SPOT_E1_GAP_MIN`, `MC_SPOT_A4_END_MARGIN_MIN`, `MC_SPOT_CHAIN_BATCH_MIN`, `MC_SPOT_CHAIN_GAP_MIN`, `MC_SPOT_E1_LAST_MIN`, `MC_SPOT_MSG_GAP_HOURS`, ≥ 30 мин после d0).
-- REC: через 90 мин после скана/нажатия (`MC_SPOT_RECOVER_MIN`), если `/mc/spot/registered` не пришёл, — запрос mc-status и при регистрации план A3/A4 (сообщения не шлёт).
-- Простой сервиса: A3/A4, просроченные больше 2 ч, перепланируются по правилам на остаток окна (A1n/A2n/B3 — не досылаются).
-- B3 не раньше email + 6 ч (`MC_B3_MIN_HOURS`, иначе пропуск); ссылка B3 с `utm_source=instagram&utm_medium=instagram&utm_campaign=follow-b3`.
-- Черновик вместо автоответа после ответа на A4/A3+ держится 24 ч или до ответа Влада (отправил черновик / «Don't send») или передачи диалога.
-- Гость писал меньше 30 мин назад — A3 откладывается на 30 мин после его сообщения (`MC_SPOT_A3_AFTER_IN_MIN`).
-- Сообщение гостя перепланирует A3/A4 (A4 — от нового windowEnd; A3 — только если был пропущен из-за времени/окна) и только пока галерея события открыта (`closes_at`).
-- Новый скан в другой день отменяет незавершённые A3/A4 прошлого события сразу.
-- `{name}`: первая буква заглавная для любого алфавита, кроме иврита.
+**Не сделано / решения.** Quick reply «כן 🙂» не делался (для Instagram ManyChat не поддерживает `dynamic_block_callback`). `claimed: null` → A3 со строкой подарка. DATE галереи = локальная дата `closesAt − 1 мин`; `{name}` — первое слово. Брони Wix сервис сам не ищет — только `booked` из mc-status.
 
-**Раунд 4 (третье ревью).**
-- Восстановление из mc-status — только для регистрации этого визита: `regAt` > скан/нажатие − 10 мин; старая регистрация → «не зарегистрирован в этом визите» (A1n/A2n уходят, A3 не ставится).
-- Telegram: «Window closes <день> <д.м> HH:MM (Israel) · in XhYYm».
-- Дыра пт ~13:25 – сб ~19:00 (решение Влада): если A3/A3+ иначе пропускается — последняя попытка: A3+ в настоящий день e1 не раньше e1 + 60 мин (`MC_SPOT_E1_LAST_MIN`), в окне и часах; иначе пропуск.
-- A3+ не раньше точного времени e1 + 30 мин (`MC_SPOT_E1_GAP_MIN`; важно при регистрации 23:30–24:00, где e1 = T_reg + 12 ч).
-- Между серверными сообщениями одного контакта (A3, A4, B3 — обе воронки вместе; A1n/A2n не считаются) ≥ 3 ч (`MC_SPOT_MSG_GAP_HOURS`): ближе — перенос по правилам, иначе пропуск.
-- В режиме on A4 требует A3 со статусом `sent` (dry не считается).
-- Ссылка B3: `utm_source=instagram&utm_medium=instagram&utm_campaign=follow-b3`.
-- Не сделано по решению координатора: обязательный черновик при `action: none` (первое сообщение гостя всё равно приходит Владу в Telegram).
-
-**Раунд 5 (четвёртое ревью).**
-- **Близость к письмам цепочки Spot** (вместо фиксированного «A4 ≥ 10:30 в день e1»): сервер оценивает письма гостя по формулам spotChain `due()` (`spotChainTimes`): e1 — первое разрешённое ≥ max(день события + 1 в 10:00, T_reg + 12 ч); e2 — ≥ max(день 3 в 10:00, e1 + 40 ч), при «не присылать письма» — нет; e3 — ≥ max(closesAt − 2 дня, прошлое письмо + 40 ч), если раньше closesAt − 3 ч; часы 10–20 и шаббат как в spotChain. В день каждого письма A3, A3+ и A4 не раньше «письмо + 15 мин (рассылка пачками, `MC_SPOT_CHAIN_BATCH_MIN`) + 30 мин (`MC_SPOT_CHAIN_GAP_MIN`)». Отдельные минимумы остаются, если позже: A3 в день e1 ≥ 12:00, A3+ ≥ e1 + 30 мин. d0 (T_reg + 5 мин) — A3 всегда ≥ T_reg + 35 мин (граница 1 ч / 35 мин в пятницу). (Вечер дня A3 для A4 закрыт с раунда 6.)
-- Скан Spot отменяет B3 (`follow:<mc>:B3`), и B3 не уходит, если был скан за 7 дней: гость Spot получает SPOT50, а не «ещё ₪20».
-- Пауза 3 ч между сообщениями: в режиме on считаются только `sent` (dry не влияет).
-- Telegram об ответе на A4/A3+: «Draft only (no auto-reply)» при `MC_AI=draft|auto`; при `MC_AI=off` — «AI off — reply manually».
-
-**Раунд 6.** A4 **никогда не в тот же календарный день, что A3** (по Израилю). Поиск A4 внутри окна в обе стороны: допустимый интервал = [max(now, A3 + 3 ч, границы дней писем цепочки, 10:00), windowEnd − 15 мин (`MC_SPOT_A4_END_MARGIN_MIN`)], часы и шаббат; берётся самое позднее допустимое ≤ windowEnd − 45 мин, а если такого нет — самое раннее допустимое в интервале. Пример: рег вс 12:00, нажатие 11:55 → windowEnd пн 11:25, граница e1 пн 10:45 → A4 пн 10:45. Если при планировании A3 видно, что A4 так не помещается — A3 уходит как A3+ (с вопросом), A4 не планируется. Перенос A4 сообщением гостя — по тем же правилам.
-
-**Решения (оставлены как есть).**
-- `claimed: null` (ошибка Wix на стороне Spot) → A3 со строкой подарка, A4 — вариант «ещё не получил».
-- DATE = локальная дата `closesAt − 1 мин`; `{name}` — первое слово имени из формы.
-- Брони Wix перед A4 сервис сам не ищет (нет почты гостя) — полагается на `booked` из mc-status; `null` → «not checked» в журнале.
-- B3 ставится только после реального начисления за подписку; метка Wix — при любой обработке подписки с найденным контактом.
-- Тексты B2 из 0.7.0 (с подписью «AVA») не менялись.
-
-**Отправка.** ManyChat `sendContent` v2: `messages:[{type:'text', text, buttons:[{type:'url', caption, url}]}]`, `content.type:'instagram'`; до 3 кнопок, подпись ≤ 20 символов. В историю чата — как исходящее (`source='spot'`). Ответ на A4 или A3+ → Telegram «💬 Spot guest replied to slot offer» (один раз на событие) и только черновики Владу (см. раунды 2–3).
-
-**Воронка B.** `/mc/follow` для контакта с записью spot_ig моложе `MC_SPOT_IG_DAYS`=7 → `{"welcome":"","skip":true}`, ожидание email не ставится. B2: после начисления — метка Wix `Source: Instagram follow` (`POST /contacts/v4/labels` Find or Create → `POST /contacts/v4/contacts/{id}/labels`; ошибка не ломает начисление; ключу нужны Manage Contact Labels). B3 (под `MC_COINS=on`): перед отправкой `POST /members/v1/members/query` `{query:{filter:{loginEmail}}, fieldsets:['FULL']}` — участник → не шлём; запрос не удался (нет права Read Members) → не шлём.
-
-**Переменные.** `MC_SPOT`, `SPOT_URL` (`https://spot.anivea.com`), `MC_SPOT_SIGN_CODE` (ICSV2HTT), `MC_SPOT_SIGN_BASE`, `MC_SPOT_A1N_MIN`, `MC_SPOT_A2N_MIN`, `MC_SPOT_A3_HOURS`, `MC_SPOT_A3_MIN_HOURS`, `MC_SPOT_A3_FRI_MIN`, `MC_SPOT_A4_BEFORE_END_MIN`, `MC_SPOT_GAP_HOURS`, `MC_SPOT_WINDOW_MARGIN_MIN`, `MC_SPOT_HOURS`, `MC_SPOT_VISIT_HOURS`, `MC_SPOT_E1_A3`, `MC_SPOT_IG_DAYS`, `MC_SPOT_STATUS_RETRY_MIN`, `MC_B3_HOURS`, `MC_FOLLOW_LABEL`. `/health` → `mcSpot: { mode, statusApi, last30d: { scans, clicks, registered, repliedA4, stopped, jobs } }`.
+**Переменные.** `MC_SPOT`, `SPOT_URL`, `MC_SPOT_INTRO_MIN`, `MC_SPOT_INTRO_URL`, `MC_SPOT_GIFT_HOURS`, `MC_SPOT_A3_HOURS`, `MC_SPOT_A3_MIN_HOURS`, `MC_SPOT_A3_FRI_MIN`, `MC_SPOT_A3_AFTER_IN_MIN`, `MC_SPOT_A4_BEFORE_DEADLINE_MIN`, `MC_SPOT_A4_DEADLINE_MARGIN_MIN`, `MC_SPOT_A4_END_MARGIN_MIN`, `MC_SPOT_GAP_HOURS`, `MC_SPOT_MSG_GAP_HOURS`, `MC_SPOT_WINDOW_MARGIN_MIN`, `MC_SPOT_HOURS`, `MC_SPOT_VISIT_HOURS`, `MC_SPOT_E1_A3`, `MC_SPOT_E1_GAP_MIN`, `MC_SPOT_E1_LAST_MIN`, `MC_SPOT_CHAIN_SHABBAT`, `MC_SPOT_CHAIN_BATCH_MIN`, `MC_SPOT_CHAIN_GAP_MIN`, `MC_SPOT_RECOVER_MIN`, `MC_SPOT_IG_DAYS`, `MC_SPOT_STATUS_RETRY_MIN`, `MC_B3_HOURS`, `MC_B3_MIN_HOURS`, `MC_FOLLOW_LABEL`. `/health` → `mcSpot: { mode, statusApi, introUrl, last30d: { scans, clicks, registered, stopped, jobs } }`.
 
 ## Смена провайдера
 

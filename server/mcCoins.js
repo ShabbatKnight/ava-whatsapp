@@ -44,6 +44,12 @@ const T = {
     en: (n, s, link) => `We've added ${n} AVA Coins! Sign up on our website with this email and get another ₪${s}: ${link}\nAVA`,
     ru: (n, s, link) => `Начислили ${n} AVA Coins! Зарегистрируйтесь на сайте с этой почтой — и получите ещё ₪${s}: ${link}\nAVA`,
   },
+  // B2 для того, кто уже участник сайта (Wix Members): без «зарегистрируйтесь — ещё ₪20», ссылка на кабинет
+  awardedMember: {
+    he: (n, link) => `הוספנו לכם ${n} AVA Coins לחשבון באתר 🤍 את היתרה אפשר לראות באזור האישי: ${link}\nAVA`,
+    en: (n, link) => `We've added ${n} AVA Coins to your account on our website 🤍 You can check your balance in your account: ${link}\nAVA`,
+    ru: (n, link) => `Начислили ${n} AVA Coins на ваш счёт на сайте 🤍 Баланс — в личном кабинете: ${link}\nAVA`,
+  },
   already: {
     he: (link) => `המתנה על כתובת המייל הזו כבר ניתנה בעבר. את היתרה אפשר לראות באזור האישי באתר: ${link}\nAVA`,
     en: (link) => `This email has already received the gift. You can check your balance in your account on our website: ${link}\nAVA`,
@@ -182,9 +188,9 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, onFo
   // ---------- email в Direct ----------
   // null — не наше сообщение (нет ожидания или нет email): обычный ИИ.
   // { toAi, done: Promise } — обработано; toAi=true — в тексте есть ещё вопрос, ИИ тоже ответит.
-  function onInbound(key, text, meta) {
+  function onInbound(key, text, meta, { noFollow = false } = {}) {
     const pending = getPending(key);
-    const kinds = ['follow', 'story'].filter((k) => pending[k]);
+    const kinds = ['follow', 'story'].filter((k) => pending[k] && !(k === 'follow' && noFollow));
     if (!kinds.length) return null;
     const email = extractEmail(text);
     if (!email) return null;
@@ -192,7 +198,7 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, onFo
     // кроме почты есть вопрос («?» или 6+ слов) — ИИ ответит и на него; «вот моя почта» / «my email is» — нет
     const rest = residual(text);
     const extra = rest.includes('?') || rest.split(/\s+/).filter(Boolean).length >= 6;
-    setPending(key, {});
+    setPending(key, {}); // ожидание снимается (у гостя Spot — и за подписку)
     q.kvSet.run(`mcemail:${key}`, email);
 
     if (!on()) {
@@ -246,8 +252,12 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, onFo
         }
         const followGot = got.some((r) => r.kind === 'follow');
         if (followGot) {
-          await reply(key, T.awarded[lang](sum, C.signupAmount, signupLink(lang)), 'bonus awarded');
-          if (onFollowAwarded) { try { onFollowAwarded(key, email, lang); } catch (e) { log('warn', `B3: не поставлено: ${e.message}`, { phone: key }); } }
+          // уже участник сайта → без обещания «ещё ₪20 за регистрацию»; проверить нельзя → прежний текст
+          let member = null;
+          if (loyalty.isMember) { try { member = await loyalty.isMember(email); } catch (e) { log('warn', `B2: проверить участника Wix нельзя — обычный текст: ${e.message}`, { phone: key }); } }
+          if (member === true) await reply(key, T.awardedMember[lang](sum, rewardsLink(lang)), 'bonus awarded (site member)');
+          else await reply(key, T.awarded[lang](sum, C.signupAmount, signupLink(lang)), 'bonus awarded');
+          if (onFollowAwarded && member !== true) { try { onFollowAwarded(key, email, lang); } catch (e) { log('warn', `B3: не поставлено: ${e.message}`, { phone: key }); } }
         }
         else if (got.length) await reply(key, T.storyAwarded[lang](sum), 'bonus awarded');
         if (res.wixRefused) await reply(key, T.followAlready[lang](rewardsLink(lang)), 'follow bonus already in Wix');
@@ -304,7 +314,13 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, onFo
     }
   }
 
-  return { welcome, onFollow, onInbound, onStory, extractEmail, textLang, signupLink };
+  // гость Spot отсканировал QR: ожидание бонуса за подписку снимается (сторис остаётся)
+  function dropFollow(key) {
+    const p = kvJson(`mcpend:${key}`);
+    if (p && p.follow) { delete p.follow; setPending(key, p); log('info', 'ManyChat: гость Spot — ожидание бонуса за подписку снято', { phone: key }); }
+  }
+
+  return { welcome, onFollow, onInbound, onStory, extractEmail, textLang, signupLink, dropFollow };
 }
 
 module.exports = { createMcCoins, extractEmail, textLang, scriptLang, WELCOME, WELCOME_OTHER_LINE, T, B3 };

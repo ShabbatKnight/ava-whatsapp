@@ -155,7 +155,9 @@ test('подписка → email: новый контакт Wix, новый сч
   const paths = s.W.calls.map((c) => `${c.method} ${c.path.split('?')[0]}`);
   assert.deepEqual(paths, ['POST /contacts/v4/contacts/query', 'POST /contacts/v4/contacts', 'GET /loyalty-accounts/v1/accounts/fetch-by', 'POST /loyalty-accounts/v1/accounts', `POST /loyalty-accounts/v1/accounts/${s.W.earned[0].account}/earn-points`,
     // B2 (0.8.0): метка «Source: Instagram follow» — Find or Create Label + Label Contact
-    'POST /contacts/v4/labels', `POST /contacts/v4/contacts/${s.W.calls[1] && s.W.contacts.get('anya@mail.com')}/labels`]);
+    'POST /contacts/v4/labels', `POST /contacts/v4/contacts/${s.W.calls[1] && s.W.contacts.get('anya@mail.com')}/labels`,
+    // 0.8.0 раунд 7: участник сайта? (текст B2 без «ещё ₪20» для участников)
+    'POST /members/v1/members/query']);
   assert.ok(!s.W.calls.some((c) => c.path.includes('secondary-id')));
   assert.equal(s.W.calls[1].body.info.name.first, 'Аня');
   assert.equal(s.W.calls[0].headers.Authorization, 'wix-key');

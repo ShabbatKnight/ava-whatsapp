@@ -95,26 +95,27 @@ function loadConfig(env = process.env) {
       spot: {
         mode: (() => { const v = String(env.MC_SPOT || 'off').toLowerCase(); return ['off', 'dry', 'on'].includes(v) ? v : 'off'; })(),
         url: String(env.SPOT_URL || '').replace(/\/$/, ''),          // ava-spot-server: GET /api/spot/mc-status (Bearer WA_INTERNAL_TOKEN)
-        signCode: env.MC_SPOT_SIGN_CODE || 'ICSV2HTT',             // кнопка A1n/A2n → https://spot.anivea.com/s/<код>?mc=…&src=ig
-        signBase: String(env.MC_SPOT_SIGN_BASE || 'https://spot.anivea.com').replace(/\/$/, ''),
-        a1nMin: Number(env.MC_SPOT_A1N_MIN || 15),                 // A1n: T_scan + 15 мин
-        a2nMin: Number(env.MC_SPOT_A2N_MIN || 30),                 // A2n: T_click + 30 мин
+        introMin: Number(env.MC_SPOT_INTRO_MIN || 60),             // A1i «знакомство»: скан + 60 мин, раз на визит, в день визита 09:00–22:00
+        introUrl: String(env.MC_SPOT_INTRO_URL ?? 'https://www.instagram.com/reel/DdUUeIlAeRx/').trim(), // ссылка в тексте A1i (рилс студии); пустая — A1i не планируется
+        giftHours: Number(env.MC_SPOT_GIFT_HOURS || 24),           // подарок ₪50 гостю из Instagram действует 24 ч от регистрации (если Spot не прислал giftDeadline)
         a3Hours: Number(env.MC_SPOT_A3_HOURS || 4),                // A3: T_reg + 4 ч
         a3MinHours: Number(env.MC_SPOT_A3_MIN_HOURS || 1),         // A3 не раньше T_reg + 1 ч
         a3FriMin: Number(env.MC_SPOT_A3_FRI_MIN || 35),            // в пятницу — не раньше T_reg + 35 мин (≥ 30 мин после d0)
         recoverMin: Number(env.MC_SPOT_RECOVER_MIN || 90),         // проверка регистрации через mc-status, если /registered не пришёл
         a3AfterInMin: Number(env.MC_SPOT_A3_AFTER_IN_MIN || 30),   // гость писал < 30 мин назад — A3 через 30 мин после его сообщения
-        a4BeforeEndMin: Number(env.MC_SPOT_A4_BEFORE_END_MIN || 45), // A4: как можно позже — windowEnd − 45 мин (ближайшее разрешённое раньше)
+        a4BeforeDeadlineMin: Number(env.MC_SPOT_A4_BEFORE_DEADLINE_MIN || 75), // A4: желаемо дедлайн − 75 мин
+        a4DeadlineMarginMin: Number(env.MC_SPOT_A4_DEADLINE_MARGIN_MIN || 30), // A4 не позже дедлайн − 30 мин
         a4EndMarginMin: Number(env.MC_SPOT_A4_END_MARGIN_MIN || 15), // A4 — не позже windowEnd − 15 мин
         gapHours: Number(env.MC_SPOT_GAP_HOURS || 3),              // A4 ≥ A3 + 3 ч
         marginMin: Number(env.MC_SPOT_WINDOW_MARGIN_MIN || 30),    // окно = T_last + 24 ч − 30 мин
-        hours: env.MC_SPOT_HOURS || '10:00-20:00',                 // A3, A4, B3
-        visitHours: env.MC_SPOT_VISIT_HOURS || '09:00-22:00',      // A1n, A2n
-        e1A3: env.MC_SPOT_E1_A3 || '12:00',                        // в день e1 A3 / A3+ не раньше
+        hours: env.MC_SPOT_HOURS || '10:00-20:00',                 // A3, A4, B3 (шаббат для DM снят — раунд 7)
+        visitHours: env.MC_SPOT_VISIT_HOURS || '09:00-22:00',      // A1i (день визита)
+        e1A3: env.MC_SPOT_E1_A3 || '12:00',                        // в день e1 A3 не раньше (если A3 переносится на следующий день)
+        chainShabbat: String(env.MC_SPOT_CHAIN_SHABBAT || 'off').toLowerCase() === 'on', // учитывать шаббат в оценке писем Spot (у Spot SPOT_CHAIN_SHABBAT=off)
         chainBatchMin: Number(env.MC_SPOT_CHAIN_BATCH_MIN || 15),  // письма цепочки Spot уходят пачками — запас 15 мин
         chainGapMin: Number(env.MC_SPOT_CHAIN_GAP_MIN || 30),      // DM в день письма e1/e2/e3 не раньше письма + 15 + 30 мин
-        e1GapMin: Number(env.MC_SPOT_E1_GAP_MIN || 30),            // A3+ не раньше времени e1 + 30 мин
-        e1LastMin: Number(env.MC_SPOT_E1_LAST_MIN || 60),          // последняя попытка A3+: день e1 не раньше e1 + 60 мин
+        e1GapMin: Number(env.MC_SPOT_E1_GAP_MIN || 30),            // A3 на следующий день — не раньше времени e1 + 30 мин
+        e1LastMin: Number(env.MC_SPOT_E1_LAST_MIN || 60),          // последняя попытка A3: день e1 не раньше e1 + 60 мин
         msgGapHours: Number(env.MC_SPOT_MSG_GAP_HOURS || 3),       // между серверными сообщениями одного контакта (A3/A4/B3) ≥ 3 ч
         igDays: Number(env.MC_SPOT_IG_DAYS || 7),                  // spot_ig: подавление приветствия /mc/follow
         statusRetryMin: Number(env.MC_SPOT_STATUS_RETRY_MIN || 10), // mc-status не ответил — повтор через N мин (пока открыто окно)
