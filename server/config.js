@@ -60,6 +60,18 @@ function loadConfig(env = process.env) {
     SITE_URL: (env.WA_SITE_URL || 'https://www.anivea.com').replace(/\/$/, ''),
     STUDIO_WA: String(env.WA_STUDIO_WA || env.TELNYX_FROM || '+972549928837').replace(/\D/g, ''), // для wa.me на служебных страницах
 
+    // Второй канал: Instagram Direct и Facebook Messenger через ManyChat (Default Reply → External Request → /mc/inbound).
+    // Тот же ИИ-мозг, свой режим: off (только складываем входящие) | draft (черновик Владу в Telegram) | auto (отправка сразу).
+    MC: {
+      AI: (() => { const v = String(env.MC_AI || 'off').toLowerCase(); return v === 'on' ? 'auto' : ['off', 'draft', 'auto'].includes(v) ? v : 'off'; })(),
+      secret: env.MC_SECRET || '',                     // заголовок X-AVA-Key в External Request ManyChat
+      apiToken: env.MC_API_TOKEN || '',                // ManyChat → Settings → API (секрет, вставляет Влад)
+      base: (env.MC_API_BASE || 'https://api.manychat.com').replace(/\/$/, ''),
+      handoffTag: env.MC_HANDOFF_TAG || '',            // напр. «Нужен Влад»: при передаче ставим тег в ManyChat (тег должен существовать)
+      handoffSilence: String(env.MC_HANDOFF_SILENCE || 'on') !== 'off', // после передачи бот молчит HUMAN_SILENCE_HOURS
+      dupSec: Number(env.MC_DUP_SEC || 600),           // тот же текст от того же контакта за N с — повтор (ретрай/эхо ManyChat), не отвечаем
+    },
+
     PROVIDER: env.WA_PROVIDER || 'telnyx',
     TELNYX: {
       apiKey: env.TELNYX_API_KEY || '',

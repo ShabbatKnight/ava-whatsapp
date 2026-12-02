@@ -6,6 +6,7 @@ const T = require('./time');
 const { isNotOnWhatsApp } = require('./providers');
 const crypto2 = require('crypto');
 const { guard } = require('./ai');
+const { isMcKey, mcId, mcRules, CHANNEL_LABEL } = require('./manychat');
 
 const STOP_WORDS = new Set(['stop', 'unsubscribe', 'הסר', 'הסרה', 'להסיר', 'стоп', 'отписаться', 'отписка', 'отписать']);
 const STOP_REPLY = {
@@ -19,7 +20,7 @@ function isStop(text) {
   return STOP_WORDS.has(t);
 }
 
-function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null, ai = null }) {
+function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null, ai = null, manychat = null }) {
   const { q } = store;
   const iso = (t = now()) => new Date(t).toISOString();
   const allowlist = new Set(cfg.TEST_ALLOWLIST.map((p) => toE164(p)).filter(Boolean));
@@ -29,10 +30,14 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   const optsFor = (def) => timeOpts(def.category === 'MARKETING', !!def.instant);
 
   function log(level, msg, { kind = null, ref = null, phone = null, data = null } = {}) {
-    q.event.run(iso(), level, kind, ref, phone ? mask(phone) : null, msg, data ? JSON.stringify(data) : null);
-    const line = `[wa] ${level} ${kind || ''}${ref ? ':' + ref : ''} ${phone ? mask(phone) : ''} ${msg}`;
+    const who = phone ? (isMcKey(phone) ? phone : mask(phone)) : null;
+    q.event.run(iso(), level, kind, ref, who, msg, data ? JSON.stringify(data) : null);
+    const line = `[wa] ${level} ${kind || ''}${ref ? ':' + ref : ''} ${who || ''} ${msg}`;
     if (level === 'error') console.error(line); else console.log(line);
   }
+  const MC = cfg.MC || { AI: 'off' };
+  // режим ИИ для чата: WhatsApp — WA_AI (off|draft|on), ManyChat — MC_AI (off|draft|auto → on)
+  const aiModeFor = (key) => (isMcKey(key) ? (MC.AI === 'auto' ? 'on' : MC.AI) : cfg.AI);
 
   const kindOn = (kind) => cfg.KINDS.includes(kind);
 
@@ -355,6 +360,49 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     return r;
   }
 
+  // ManyChat (Instagram / Messenger): свободный текст только в 24-часовом окне, message_tag не используем
+  async function sendMc(key, text, why, source) {
+    if (!windowOpen(key)) throw new Error('24-часовое окно закрыто: в Instagram/Messenger бот писать не может');
+    if (!manychat || !manychat.configured()) throw new Error('MC_API_TOKEN не задан');
+    const meta = mcMeta(key);
+    const r = await manychat.sendText(mcId(key), meta.channel || 'instagram', text);
+    q.chatUpsert.run({ phone: key, inb: null, echo: null, out: iso() });
+    q.msgAdd.run(key, iso(), 'out', source, text);
+    log('info', `ManyChat: текст отправлен (${why})`, { phone: key });
+    return r;
+  }
+  const sendTo = (key, text, why, source = 'sys') => (isMcKey(key) ? sendMc(key, text, why, source) : sendText(key, text, why, source));
+
+  // данные контакта ManyChat (имя, @username, канал) — kv mcmeta:<key>
+  function mcMeta(key) {
+    try { return JSON.parse((q.kvGet.get(`mcmeta:${key}`) || {}).v || '{}'); } catch { return {}; }
+  }
+  const silence = (key) => q.chatUpsert.run({ phone: key, inb: null, echo: iso(), out: null });
+
+  // ---------- вход ManyChat: /mc/inbound ----------
+  // m — результат manychat.parseInbound. Ничего не отправляет: складывает в inbox, ИИ ответит после AI_DEBOUNCE_SEC тишины.
+  function handleMcInbound(m) {
+    const key = m.key;
+    const prev = mcMeta(key);
+    const meta = { ...prev, channel: m.channel, updated: iso() };
+    for (const [k, v] of Object.entries({ firstName: m.firstName, lastName: m.lastName, igUsername: m.igUsername, language: m.language, liveChatUrl: m.liveChatUrl })) if (v) meta[k] = v;
+    q.kvSet.run(`mcmeta:${key}`, JSON.stringify(meta));
+    const ctx = { kind: 'mc', phone: key };
+    // повтор: ManyChat не даёт id сообщения; тот же текст за MC_DUP_SEC — ретрай или повторный вызов правила, не новый вопрос
+    const last = q.mcLastIn.get(key);
+    if (m.text && last && last.text === m.text && now() - Date.parse(last.at) < MC.dupSec * 1000) {
+      log('info', 'ManyChat: повтор того же текста — пропуск', ctx);
+      return { status: 'dup' };
+    }
+    q.chatUpsert.run({ phone: key, inb: iso(), echo: null, out: null });
+    if (m.botOff) silence(key); // поле bot_off в ManyChat (Влад ведёт диалог сам)
+    q.msgAdd.run(key, iso(), 'in', null, m.text);
+    const status = aiModeFor(key) === 'off' ? 'human' : 'new';
+    const id = q.inboxAdd.run(iso(), key, m.text, null, status).lastInsertRowid;
+    log('info', `ManyChat ${m.channel}: входящее${status === 'human' ? ' (MC_AI=off — только сохранено)' : ''}`, ctx);
+    return { status: 'stored', id };
+  }
+
   const humanActive = (phone) => {
     const c = q.chatGet.get(phone);
     return Boolean(c && c.last_echo_at && now() - Date.parse(c.last_echo_at) < cfg.HUMAN_SILENCE_HOURS * 3600e3);
@@ -428,6 +476,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
 
   // «Данные из системы» для модели: время сейчас, запись клиента и ссылка переноса (если перенос онлайн ещё возможен)
   async function buildContext(phone) {
+    if (isMcKey(phone)) return buildMcContext(phone);
     const tz = cfg.TIMEZONE;
     const lines = [`Сейчас: ${T.dayDate(iso(), 'ru', tz)} ${T.timeHM(iso(), tz)} (Израиль).`];
     let name = '';
@@ -452,6 +501,24 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     return { text: lines.join('\n'), name };
   }
 
+  // Instagram / Messenger: телефона нет — записи клиента не видны; правила канала идут в «Данные из системы»
+  function buildMcContext(key) {
+    const tz = cfg.TIMEZONE;
+    const m = mcMeta(key);
+    const label = m.channel === 'facebook' ? 'Facebook Messenger' : 'Instagram Direct';
+    const who = [m.firstName && `имя ${m.firstName}${m.lastName ? ` ${m.lastName}` : ''}`, m.igUsername && `Instagram @${m.igUsername}`, m.language && `язык профиля ${m.language} (только подсказка — отвечай на языке сообщений клиента)`].filter(Boolean).join(', ');
+    const lines = [`Сейчас: ${T.dayDate(iso(), 'ru', tz)} ${T.timeHM(iso(), tz)} (Израиль).`, mcRules(label, who)];
+    return { text: lines.join('\n'), name: m.firstName || (m.igUsername ? `@${m.igUsername}` : '') };
+  }
+  // как показать чат Владу (Telegram, страница черновика)
+  function chatInfo(key) {
+    if (!isMcKey(key)) return { channel: 'whatsapp', label: 'WhatsApp', display: key, chatUrl: `https://wa.me/${String(key).replace(/\D/g, '')}` };
+    const m = mcMeta(key);
+    const ch = m.channel === 'facebook' ? 'facebook' : 'instagram';
+    const chatUrl = m.liveChatUrl || (ch === 'instagram' ? (m.igUsername ? `https://ig.me/m/${encodeURIComponent(m.igUsername)}` : 'https://www.instagram.com/direct/inbox/') : 'https://business.facebook.com/latest/inbox/');
+    return { channel: ch, label: CHANNEL_LABEL[ch], display: m.igUsername ? `@${m.igUsername}` : key, chatUrl };
+  }
+
   function draftLink(id) {
     const e = Math.floor(now() / 1000) + 24 * 3600;
     const s = crypto2.createHmac('sha256', cfg.ADMIN_KEY || 'no-key').update(`${id}.${e}`).digest('base64url').slice(0, 32);
@@ -474,17 +541,21 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     const ids = rows.map((r) => r.id);
     const mark = (status, draft, note) => { for (const id of ids) q.inboxSet.run(status, draft, note, id); };
     const texts = rows.map((r) => r.text || '[вложение без текста]');
-    if (cfg.AI === 'off') { mark('human', null, 'ИИ выключен'); return 'off'; }
-    if (humanActive(phone)) { mark('human', null, `Влад отвечал из приложения за последние ${cfg.HUMAN_SILENCE_HOURS} ч`); return 'human'; }
+    const mode = aiModeFor(phone);
+    const mc = isMcKey(phone);
+    if (mode === 'off') { mark('human', null, 'ИИ выключен'); return 'off'; }
+    if (humanActive(phone)) { mark('human', null, mc ? `Влад ведёт диалог (ответ/передача за последние ${cfg.HUMAN_SILENCE_HOURS} ч)` : `Влад отвечал из приложения за последние ${cfg.HUMAN_SILENCE_HOURS} ч`); return 'human'; }
 
     const { text: context, name } = await buildContext(phone);
-    const base = { phone, name, texts };
+    const ci = chatInfo(phone);
+    const base = { phone: ci.display, name, texts, channel: ci.label, chatUrl: ci.chatUrl };
 
     // только вложения (голосовое, фото, файл) — модель их не видит
     if (rows.every((r) => !String(r.text || '').trim())) {
       const id = q.draftAdd.run(phone, iso(), 'handoff', JSON.stringify(ids), JSON.stringify(texts), '', JSON.stringify({ reason: 'вложение без текста' }), 'pending').lastInsertRowid;
       await notify('handoff', { ...base, reason: 'client sent a voice note / photo / file without text', urgency: 'normal', link: draftLink(id) });
       mark('handoff', null, 'вложение без текста');
+      if (mc) await mcHandedOff(phone);
       return 'handoff';
     }
     if (!ai || !ai.configured()) { mark('ai_off', null, 'ключ модели не задан'); return 'ai_off'; }
@@ -497,6 +568,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       const id = q.draftAdd.run(phone, iso(), 'handoff', JSON.stringify(ids), JSON.stringify(texts), '', JSON.stringify(d), 'pending').lastInsertRowid;
       await notify('handoff', { ...base, reason: `AI failed (${d.error.slice(0, 80)})`, urgency: 'normal', link: draftLink(id) });
       mark('ai_error', null, d.error.slice(0, 200));
+      if (mc) await mcHandedOff(phone);
       return 'error';
     }
     if (d.action === 'none') { mark('no_reply', null, 'ответ не нужен'); return 'none'; }
@@ -506,35 +578,46 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
 
     if (d.action === 'handoff') {
       let ack = null;
-      if (cfg.AI === 'on' && d.reply && !problem) {
-        try { await sendText(phone, d.reply, 'ИИ: передача Владу', 'ai'); ack = d.reply; } catch (e) { log('warn', `ИИ: сообщение о передаче не ушло: ${e.message}`, { phone }); }
+      if (mode === 'on' && d.reply && !problem) {
+        try { await sendTo(phone, d.reply, 'ИИ: передача Владу', 'ai'); ack = d.reply; } catch (e) { log('warn', `ИИ: сообщение о передаче не ушло: ${e.message}`, { phone }); }
       }
       const id = q.draftAdd.run(phone, iso(), 'handoff', JSON.stringify(ids), JSON.stringify(texts), ack ? '' : d.reply, JSON.stringify(d), 'pending').lastInsertRowid;
       await notify('handoff', { ...base, reason: d.reason, urgency: d.urgency, ack, link: draftLink(id) });
       mark('handoff', d.reply, `${d.urgency === 'urgent' ? 'URGENT: ' : ''}${d.reason}`.slice(0, 200));
+      if (mc) await mcHandedOff(phone);
       return 'handoff';
     }
 
     // reply
-    if (cfg.AI === 'draft' || problem) {
+    if (mode === 'draft' || problem) {
       const id = q.draftAdd.run(phone, iso(), 'draft', JSON.stringify(ids), JSON.stringify(texts), d.reply, JSON.stringify(d), 'pending').lastInsertRowid;
       await notify('draft', { ...base, reply: d.reply, link: draftLink(id), note: problem ? `held back: ${problem}` : null });
       mark('drafted', d.reply, problem ? `проверка: ${problem}` : 'черновик Владу');
       return 'drafted';
     }
-    await sendText(phone, d.reply, 'ИИ-ответ', 'ai');
+    await sendTo(phone, d.reply, 'ИИ-ответ', 'ai');
     mark('answered', d.reply, null);
     return 'answered';
+  }
+
+  // Instagram / Messenger: ответы Влада из приложения сервер не видит — после передачи бот молчит в этом чате
+  // HUMAN_SILENCE_HOURS (MC_HANDOFF_SILENCE) и, если задан MC_HANDOFF_TAG, ставит тег в ManyChat (условие в Default Reply)
+  async function mcHandedOff(key) {
+    if (MC.handoffSilence) silence(key);
+    if (MC.handoffTag && manychat && manychat.configured()) {
+      try { await manychat.addTag(mcId(key), MC.handoffTag); } catch (e) { log('warn', `ManyChat: тег «${MC.handoffTag}» не поставлен: ${e.message}`, { phone: key }); }
+    }
   }
 
   // планировщик: чаты, где клиент замолчал на AI_DEBOUNCE_SEC
   let aiBusy = false;
   async function processAiDue() {
-    if (cfg.AI === 'off' || aiBusy) return 0;
+    if ((cfg.AI === 'off' && MC.AI === 'off') || aiBusy) return 0;
     aiBusy = true;
     let n = 0;
     try {
       for (const r of q.inboxPendingPhones.all(iso(now() - cfg.AI_DEBOUNCE_SEC * 1000))) {
+        if (aiModeFor(r.phone) === 'off') continue; // режим выключили, пока сообщения ждали
         try { await handleAiBatch(r.phone); n++; } catch (e) {
           log('error', `ИИ: ${e.message}`, { phone: r.phone });
           for (const row of q.inboxNewByPhone.all(r.phone)) q.inboxSet.run('ai_error', null, String(e.message).slice(0, 200), row.id);
@@ -557,21 +640,25 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     if (d.status !== 'pending') return { ok: false, error: `уже ${d.status === 'sent' ? 'отправлен' : 'закрыт'}` };
     const body = String(text || '').trim();
     if (!body) return { ok: false, error: 'пустой текст' };
-    if (!windowOpen(d.phone)) return { ok: false, error: 'прошло 24 ч с последнего сообщения клиента — ответить можно только из приложения' };
-    await sendText(d.phone, body.slice(0, 4000), 'ответ Влада через бота', 'owner');
+    if (!windowOpen(d.phone)) return { ok: false, error: isMcKey(d.phone) ? 'прошло 24 ч с последнего сообщения клиента — ответить можно только из приложения Instagram / ManyChat Live Chat' : 'прошло 24 ч с последнего сообщения клиента — ответить можно только из приложения' };
+    await sendTo(d.phone, body.slice(0, isMcKey(d.phone) ? 1000 : 4000), 'ответ Влада через бота', 'owner');
     q.draftDone.run('sent', body, iso(), id);
     q.chatUpsert.run({ phone: d.phone, inb: null, echo: iso(), out: null }); // Влад в разговоре — бот молчит HUMAN_SILENCE_HOURS
     return { ok: true };
   }
   function skipDraft(id) {
+    const d = q.draftGet.get(id);
     const r = q.draftDone.run('skipped', null, iso(), id);
+    // Instagram / Messenger: «отвечу сам» — ответ из приложения сервер не увидит, поэтому бот замолкает сразу
+    if (r.changes > 0 && d && isMcKey(d.phone)) silence(d.phone);
     return { ok: r.changes > 0 };
   }
   function draftView(id) {
     const d = q.draftGet.get(id);
     if (!d) return null;
     const history = q.msgHistory.all(d.phone, iso(now() - 7 * 24 * 3600e3), 12).reverse();
-    return { ...d, history, windowOpen: windowOpen(d.phone), phoneMasked: mask(d.phone) };
+    const ci = chatInfo(d.phone);
+    return { ...d, history, windowOpen: windowOpen(d.phone), phoneMasked: isMcKey(d.phone) ? ci.display : mask(d.phone), channel: ci.channel, channelLabel: ci.label, chatUrl: ci.chatUrl };
   }
 
   // ---------- админка ----------
@@ -581,7 +668,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     const since = iso(now() - 7 * 24 * 3600e3);
     const stuck = q.stuck.all(iso(now() - 10 * 60e3));
     return {
-      mode: cfg.MODE, kinds: cfg.KINDS, ai: cfg.AI, provider: provider.name, providerConfigured: provider.configured(),
+      mode: cfg.MODE, kinds: cfg.KINDS, ai: cfg.AI, mcAi: MC.AI, mcConfigured: Boolean(manychat && manychat.configured()), provider: provider.name, providerConfigured: provider.configured(),
       allowlist: [...allowlist].map(mask), counts: q.countByStatus.all(since), stuck: stuck.length,
       stoplist: q.stopAll.all().map((r) => ({ ...r, phone: mask(r.phone) })),
       bad: q.badAll.all().map((r) => ({ ...r, phone: mask(r.phone) })),
@@ -590,7 +677,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   }
 
   return { enqueue, processDue, planReminder, handleWixReminder, planConfirm, handleWixConfirm, resolveReschedule, reconcile, reconcileDue, handleEvents, handleInbox,
-    ai, handleAiBatch, processAiDue, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
+    ai, handleAiBatch, processAiDue, handleMcInbound, mcMeta, chatInfo, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
     sendText, windowOpen, humanActive, unstop, stats, log, isStop };
 }
 

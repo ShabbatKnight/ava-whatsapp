@@ -18,18 +18,19 @@ function createNotifier({ token, chatId, base = 'https://api.telegram.org' }, fe
 
   const head = ({ phone, name }) => `${name ? `<b>${esc(name)}</b> · ` : ''}<code>${esc(phone)}</code>`;
   const quote = (texts) => texts.map((t) => `«${esc(String(t).slice(0, 500))}»`).join('\n');
-  const chatBtn = (phone) => ({ text: '💬 Open chat', url: `https://wa.me/${String(phone).replace(/\D/g, '')}` });
+  // chatUrl — ссылка на чат в нужном канале (WhatsApp / Instagram / ManyChat Live Chat); по умолчанию wa.me
+  const chatBtn = (phone, chatUrl) => ({ text: '💬 Open chat', url: chatUrl || `https://wa.me/${String(phone).replace(/\D/g, '')}` });
 
   // Черновик (WA_AI=draft) или ответ, задержанный проверкой: Влад открывает страницу, правит и отправляет
-  async function draft({ phone, name, texts, reply, link, note }) {
-    const html = `📝 <b>WhatsApp draft reply</b>${note ? ` — ${esc(note)}` : ''}\n${head({ phone, name })}\n\nClient:\n${quote(texts)}\n\nBot suggests:\n<i>${esc(reply)}</i>`;
-    return send(html, [[{ text: '✅ Review & send', url: link }], [chatBtn(phone)]]);
+  async function draft({ phone, name, texts, reply, link, note, channel = 'WhatsApp', chatUrl }) {
+    const html = `📝 <b>${esc(channel)} draft reply</b>${note ? ` — ${esc(note)}` : ''}\n${head({ phone, name })}\n\nClient:\n${quote(texts)}\n\nBot suggests:\n<i>${esc(reply)}</i>`;
+    return send(html, [[{ text: '✅ Review & send', url: link }], [chatBtn(phone, chatUrl)]]);
   }
 
   // Передача Владу: срочно — 🔴
-  async function handoff({ phone, name, texts, reason, urgency, ack, link }) {
-    const html = `${urgency === 'urgent' ? '🔴 <b>URGENT</b>' : '🟡 <b>Needs you</b>'} — ${esc(reason || 'question outside the knowledge base')}\n${head({ phone, name })}\n\nClient:\n${quote(texts)}${ack ? `\n\nSent to client: <i>${esc(ack)}</i>` : ''}`;
-    const rows = [[chatBtn(phone)]];
+  async function handoff({ phone, name, texts, reason, urgency, ack, link, channel = 'WhatsApp', chatUrl }) {
+    const html = `${urgency === 'urgent' ? '🔴 <b>URGENT</b>' : '🟡 <b>Needs you</b>'}${channel !== 'WhatsApp' ? ` · ${esc(channel)}` : ''} — ${esc(reason || 'question outside the knowledge base')}\n${head({ phone, name })}\n\nClient:\n${quote(texts)}${ack ? `\n\nSent to client: <i>${esc(ack)}</i>` : ''}`;
+    const rows = [[chatBtn(phone, chatUrl)]];
     if (link) rows.unshift([{ text: '📝 Reply via bot', url: link }]);
     return send(html, rows);
   }

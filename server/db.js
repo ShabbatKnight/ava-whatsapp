@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS links (
     inboxPendingPhones: db.prepare("SELECT phone, MAX(at) last FROM inbox WHERE status='new' GROUP BY phone HAVING MAX(at)<=?"),
 
     msgAdd: db.prepare('INSERT INTO messages (phone,at,dir,source,text) VALUES (?,?,?,?,?)'),
+    mcLastIn: db.prepare("SELECT at, text FROM messages WHERE phone=? AND dir='in' ORDER BY id DESC LIMIT 1"),
     msgHistory: db.prepare('SELECT * FROM messages WHERE phone=? AND at>=? ORDER BY id DESC LIMIT ?'),
 
     draftAdd: db.prepare('INSERT INTO drafts (phone,created_at,kind,inbox_ids,client_texts,reply,decision,status) VALUES (?,?,?,?,?,?,?,?)'),

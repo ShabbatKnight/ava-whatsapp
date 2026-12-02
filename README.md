@@ -36,6 +36,7 @@ WhatsApp для клиентов студии AVA. Email остаётся осн
 | `GET /b/<код>` | открыт (код 128 бит) | кнопка «выбрать новое время» из подтверждения. В момент нажатия сервер перечитывает бронь и отправляет клиента на страницу переноса Wix (см. ниже). До сессии < 24 ч — страница «онлайн-перенос уже недоступен, напишите в WhatsApp»; бронь отменена или прошла — «запись неактивна» + ссылка на /book-online; Wix недоступен — «напишите в WhatsApp». Нажатия считаются в таблице `links` |
 | `GET` или `POST /wa/wix?k=<WA_WIX_SECRET>&kind=reminder\|confirm&bookingId=<id>` | секрет в URL | шаг автоматизации Wix. `bookingId` берётся из query или из любого места тела (`bookingId`, `booking.id`). Сервер **сам** перечитывает бронь и контакт через Wix API, поэтому подделанное тело ничего не даёт. Всегда отвечает 200, чтобы Wix не повторял запрос (кроме ответа 403 на неверный секрет) |
 | `POST /wa/webhook` | подпись Telnyx (Ed25519) | входящие (`message.received`), статусы (`message.sent`, `message.read`, `message.finalized`), ответы Влада из приложения (`message.echo`), `whatsapp.account.update` |
+| `POST /mc/inbound` | заголовок `X-AVA-Key: <MC_SECRET>` (или `Authorization: Bearer …`) | ManyChat (Instagram Direct / Messenger): External Request из Default Reply. Тело — см. «ManyChat». Отвечает сразу `200 {}` (без контента), ответ ИИ уходит позже через ManyChat API |
 | `GET /admin?k=<WA_ADMIN_KEY>` | ключ | режим, счётчики за 7 дней, последние 200 отправок и событий, стоп-лист, входящие, снятие стопа |
 | `POST /admin/reconcile?k=…` | ключ | запустить сверку вручную |
 
@@ -75,6 +76,12 @@ WhatsApp для клиентов студии AVA. Email остаётся осн
 | `WA_RESCHEDULE_CUTOFF_H` | нет | правило студии «бесплатный перенос до N ч», по умолчанию 24; после него `/b/` показывает страницу «напишите нам» |
 | `WA_SITE_URL` | нет | по умолчанию `https://www.anivea.com` |
 | `WA_STUDIO_WA` | нет | номер для wa.me на служебных страницах, по умолчанию `TELNYX_FROM` |
+| `MC_AI` | нет | ИИ в Instagram / Messenger: `off` (по умолчанию: входящие только сохраняются), `draft` (черновики Владу в Telegram), `auto` (ответ уходит клиенту сразу). Не зависит от `WA_AI` и `WA_MODE` |
+| `MC_SECRET` | для ManyChat | длинная случайная строка; та же — в заголовке `X-AVA-Key` External Request в ManyChat. Пустая — вход `/mc/inbound` закрыт (401). Вставляет Влад |
+| `MC_API_TOKEN` | для ManyChat | API-токен ManyChat (Settings → API → Generate your API Key). Секрет, вставляет Влад |
+| `MC_HANDOFF_TAG` | нет | имя тега ManyChat, который сервер ставит контакту при передаче Владу (напр. `Нужен Влад`; тег должен уже существовать в ManyChat). Пусто — тег не ставится |
+| `MC_HANDOFF_SILENCE` | нет | `off` — после передачи Владу бот НЕ замолкает в этом чате (по умолчанию молчит `WA_HUMAN_SILENCE_HOURS`) |
+| `MC_DUP_SEC` | нет | тот же текст от того же контакта за N секунд считается повтором и не обрабатывается, по умолчанию 600 |
 
 ## Шаблоны: подача в Telnyx (категория UTILITY)
 
@@ -173,6 +180,66 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 После «Send to client» бот молчит в чате 12 ч (Влад в разговоре). Реквизитов оплаты бот не даёт (решение Влада 1.12.2026): только ссылки на запись и /gift.
 
 Запуск: `WA_AI=draft` минимум 1–2 недели; переход на `on`, когда ≥ 90 % черновиков уходят без правок (смотреть таблицу `drafts`: `reply` против `sent_text`).
+
+## ManyChat: Instagram Direct и Facebook Messenger (0.6.0)
+
+Тот же ИИ-мозг, что у WhatsApp: `server/ai.js`, `knowledge/kb.md`, `knowledge/replies.md`, `guard()`, debounce (`WA_AI_DEBOUNCE_SEC`), черновики в Telegram `/ai/d/<id>`, тишина 12 ч. Свой режим `MC_AI`.
+
+**Схема.** Клиент пишет в директ → ManyChat (Pro) правило Default Reply → действие External Request `POST https://ava-whatsapp-production.up.railway.app/mc/inbound` → сервер сразу отвечает `200 {}` и кладёт сообщение в `inbox` → после 40 с тишины модель отвечает → `draft`: черновик Владу в Telegram; `auto`: ManyChat API `POST https://api.manychat.com/fb/sending/sendContent` (`Authorization: Bearer <MC_API_TOKEN>`).
+
+**Тело External Request** (JSON; значения в `{{…}}` вставляются кнопкой переменных ManyChat):
+
+```json
+{
+  "subscriber_id": "{{user_id}}",
+  "channel": "instagram",
+  "text": "{{last_input_text}}",
+  "first_name": "{{first_name}}",
+  "last_name": "{{last_name}}",
+  "ig_username": "{{ig_username}}",
+  "language": "{{language}}",
+  "last_input_text": "{{last_input_text}}",
+  "live_chat_url": "{{live_chat_url}}"
+}
+```
+
+`subscriber_id` — системное поле Contact Id; для Messenger — `"channel": "facebook"`. `live_chat_url` необязательно (кнопка «Open chat» в Telegram ведёт тогда в Live Chat ManyChat, иначе — `ig.me/m/<username>`). Необязательное `"bot_off": "{{bot_off}}"` — если завести в ManyChat поле-флажок `bot_off`, при `true` бот молчит в этом чате 12 ч.
+
+**Хранение.** Контакт — ключ `mc:<subscriber_id>` в тех же таблицах (`inbox`, `messages`, `chats`, `drafts`), профиль (имя, @username, канал) — `kv` `mcmeta:mc:<id>`. С телефонами WhatsApp не пересекается; Wix по Instagram-контактам не читается (телефона нет), поэтому вопросы «моя запись / перенос / оплата» бот передаёт Владу.
+
+**Промпт.** В «Данные из системы» идут правила канала (`mcRules` в `server/manychat.js`): канал Instagram/Messenger, «не WhatsApp», ссылки на запись и /gift давать можно, на WhatsApp-сообщения и шаблоны не ссылаться, сотрудничество и B2B — Владу. Язык — язык сообщений клиента (поле `language` профиля — только подсказка).
+
+**Отправка.** `sendContent`, `data.version = "v2"`, `content.type = "instagram"` (для Messenger поле `type` не ставится), один текстовый блок до 1000 символов, `message_tag` не используется. Без тега ManyChat отклоняет отправку, если клиент молчит больше 24 ч (код 3011): бот отвечает только внутри 24-часового окна, черновик старше 24 ч со страницы не отправится — отвечать из приложения Instagram. Тег `HUMAN_AGENT` (7 дней) по правилам Meta только для ответа живого человека — бот его не ставит. Ошибка ManyChat → статус `ai_error` в админке, клиенту ничего.
+
+**Эхо ответов человека.** ManyChat **не передаёт наружу** ответы человека — ни из своего Live Chat, ни из приложения Instagram / Meta Business Suite (ответ модераторов сообщества ManyChat, 2024–2025: «не поддерживается»). Поэтому тишина устроена так:
+1. Ответ в Live Chat ManyChat → ManyChat сам ставит автоматизации на паузу для этого контакта (настройка Live Chat «Pause automations during conversations»), Default Reply не срабатывает, к нам сообщения не приходят.
+2. Влад отправил черновик со страницы `/ai/d/<id>` или нажал «Don't send (I'll reply in the app)» → бот молчит в этом чате 12 ч.
+3. Передача Владу (handoff, вложение без текста, ошибка модели) → бот молчит 12 ч (`MC_HANDOFF_SILENCE`) и, если задан `MC_HANDOFF_TAG`, ставит тег (напр. «Нужен Влад»); в Default Reply перед External Request — условие «тег Нужен Влад не установлен», Влад снимает тег, когда закончил.
+4. Влад ответил **из приложения Instagram** без черновика и передачи — сервер этого не видит: в `auto` бот может ответить на следующее сообщение клиента. Поэтому сначала `draft`, а в `auto` — отвечать через Live Chat ManyChat или поставить тег / `bot_off`.
+
+**Повторы.** ManyChat не даёт id сообщения. Тот же текст от того же контакта за `MC_DUP_SEC` (10 мин) не обрабатывается: ретрай External Request или повторный запуск правила (вложение без текста — `last_input_text` остаётся прежним).
+
+**Проверка на модели:** `/admin/eval?k=<WA_ADMIN_KEY>&only=mc` — только кейсы Instagram/Messenger (4 запроса); без `only` — все.
+
+### Настройка ManyChat (делает Влад, шаг за шагом)
+
+1. **API-токен.** ManyChat → Settings → API → Generate your API Key → скопировать. В Railway → ava-whatsapp → Variables: `MC_API_TOKEN` = токен. Токен не пересылать в чат.
+2. **Секрет входа.** Придумать длинную случайную строку (например, менеджер паролей, 40+ символов). В Railway: `MC_SECRET` = строка. Её же — в заголовок External Request (шаг 4).
+3. **Режим.** В Railway: `MC_AI=draft` (сначала черновики). Необязательно: `MC_HANDOFF_TAG=Нужен Влад` (сначала создать такой тег в ManyChat: Settings → Tags / Contacts → Tags).
+4. **Default Reply для Instagram.** ManyChat → Automation → Default Reply → канал Instagram → Edit (если там уже есть свой текст — заменить: бот отвечает сам). В Flow Builder:
+   - (если задан тег) блок Condition: «Tag Нужен Влад — is not set» → дальше; иначе ничего;
+   - блок Action → Make External Request (Dev Tools): Request type **POST**, URL `https://ava-whatsapp-production.up.railway.app/mc/inbound`;
+   - вкладка Headers: `X-AVA-Key` = строка из шага 2;
+   - вкладка Body: JSON из раздела выше, переменные — кнопкой «{+}» (Contact Id, Last Text Input, First Name, Last Name, Instagram Username, Language, Live Chat URL); `"channel": "instagram"`;
+   - у текстовых переменных (особенно Last Text Input) отметить галочку **Encode to JSON** — иначе сообщение с кавычками или ссылкой ломает JSON (ManyChat пишет «Invalid payload json»); если с галочкой ManyChat сам ставит кавычки, убрать свои вокруг `{{…}}` — Test Request покажет;
+   - Response mapping — пусто; после запроса никаких сообщений не добавлять;
+   - в настройках Default Reply частота — «каждый раз» (не «раз в 24 ч»), если такой выбор есть; ИИ-функции ManyChat (AI Step / Intentions) для Default Reply выключить, чтобы не отвечали два бота.
+   - Кнопка Test Request на тестовом контакте → должен прийти ответ 200.
+5. **Messenger** (если страница Facebook подключена) — то же самое в Default Reply канала Messenger, но `"channel": "facebook"` и без `ig_username`.
+6. **Live Chat.** Settings → Live Chat → включить паузу автоматизаций во время разговора, длительность 12 часов (если есть выбор).
+7. Сообщить Штабу «настроено» — Штаб проверит `/admin` (строка ManyChat, входящие `mc:…`), прогонит `/admin/eval?k=…&only=mc`, Влад пишет тестовое сообщение в директ со своего аккаунта → черновик в Telegram. Через 1–2 недели `draft` без правок ≥ 90 % → `MC_AI=auto`.
+
+Экстренная остановка: `MC_AI=off` (входящие продолжают сохраняться) или выключить Default Reply в ManyChat.
 
 ## Смена провайдера
 
