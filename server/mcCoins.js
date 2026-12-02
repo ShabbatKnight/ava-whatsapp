@@ -4,7 +4,7 @@
 //  • email пришёл в Direct (/mc/inbound) и контакт ждёт подарок → контакт Wix + счёт Loyalty + earn-points,
 //    ответ клиенту сразу (транзакционное, без ИИ). Каждое начисление и отказ — Владу в Telegram (EN).
 // Без MC_COINS=on ничего не начисляется (только уведомление «начислить вручную»).
-const { guidFrom } = require('./loyalty');
+const { guidFrom, followTx } = require('./loyalty');
 const { esc } = require('./notify');
 
 const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}/i;
@@ -41,6 +41,11 @@ const T = {
     he: (link) => `המתנה על כתובת המייל הזו כבר ניתנה בעבר. את היתרה אפשר לראות באזור האישי באתר: ${link}\nAVA`,
     en: (link) => `This email has already received the gift. You can check your balance in your account on our website: ${link}\nAVA`,
     ru: (link) => `Подарок на эту почту уже был начислен раньше. Баланс можно посмотреть в личном кабинете на сайте: ${link}\nAVA`,
+  },
+  followAlready: {
+    he: (link) => `בונוס המעקב כבר נמצא אצלכם 🙂 את היתרה אפשר לראות באזור האישי באתר: ${link}\nAVA`,
+    en: (link) => `You already have the follow bonus 🙂 You can check your balance in your account on our website: ${link}\nAVA`,
+    ru: (link) => `Бонус за подписку у вас уже есть 🙂 Баланс можно посмотреть в личном кабинете на сайте: ${link}\nAVA`,
   },
   later: {
     he: () => 'תודה! קיבלנו את המייל, המתנה תתווסף בקרוב.\nAVA',
@@ -111,14 +116,38 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId }) {
 
   // ---------- начисление ----------
   // rows: [{ kind, amount, rowId, idem }]
+  // Перед начислением за подписку — история Loyalty этого контакта в Wix (решение Влада 2.12: «задвоения не должно быть,
+  // но система должна работать»): уже было начисление за подписку в соцсетях (правило Wix «Подписка в соцсетях»,
+  // любой канал, любое время) или наше «Instagram follow bonus» → не начисляем. Историю прочитать не удалось → тоже
+  // не начисляем (лучше недоначислить, чем задвоить), Владу «award manually after check».
+  // → { contact, account, awarded: rows[], wixRefused: {row, hit}|null, checkFailed: {row, error}|null }
   async function award(key, meta, email, rows) {
     const c = await loyalty.contactByEmail(email, { first: meta.firstName || meta.igUsername || '', last: meta.firstName ? meta.lastName : '' });
     const acc = await loyalty.account(c.id);
-    for (const r of rows) {
+    let todo = rows; let wixRefused = null; let checkFailed = null;
+    const f = rows.find((r) => r.kind === 'follow');
+    if (f && !acc.created) { // счёт только что создан — истории нет
+      try {
+        const txs = await loyalty.earnTransactions(acc.id);
+        const hit = txs.map((t) => followTx(t, { description: DESCR.follow, idem: f.idem })).find(Boolean);
+        if (hit) {
+          wixRefused = { row: f, hit };
+          f.done = true;
+          q.coinsSet.run('refused', `wix: ${hit.source} ${hit.channel} ${hit.at}`.slice(0, 300), c.id, acc.id, iso(), f.rowId);
+        }
+      } catch (e) {
+        checkFailed = { row: f, error: e };
+        f.done = true;
+        q.coinsSet.run('failed', `check: ${String(e.message)}`.slice(0, 300), c.id, acc.id, iso(), f.rowId);
+      }
+      if (wixRefused || checkFailed) todo = rows.filter((r) => r !== f);
+    }
+    for (const r of todo) {
       await loyalty.earn(acc.id, r.amount, DESCR[r.kind], r.idem);
       q.coinsSet.run('ok', null, c.id, acc.id, iso(), r.rowId);
+      r.done = true;
     }
-    return { contact: c, account: acc };
+    return { contact: c, account: acc, awarded: todo, wixRefused, checkFailed };
   }
 
   function reserve(key, email, kind, amount, idem) {
@@ -185,17 +214,32 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId }) {
         if (refused.some((r) => r.kind === 'follow' && r.why !== 'already in progress')) await reply(key, T.already[lang](rewardsLink(lang)), 'bonus already received');
         return;
       }
-      const total = rows.reduce((s, r) => s + r.amount, 0);
       try {
         const res = await award(key, meta, email, rows);
-        log('info', `ManyChat бонус: начислено ${total} (${rows.map((r) => r.kind).join('+')})`, { phone: key });
-        for (const r of rows) await tg(`🪙 <b>${esc(DESCR[r.kind])}</b>: +${r.amount} AVA Coins\n${who(meta, key)}\nEmail: <code>${esc(email)}</code> · Wix contact ${res.contact.created ? 'created' : 'found'}, loyalty account ${res.account.created ? 'created' : 'found'}`);
-        const onlyStory = rows.every((r) => r.kind === 'story');
-        await reply(key, onlyStory ? T.storyAwarded[lang](total) : T.awarded[lang](total, C.signupAmount, signupLink(lang)), 'bonus awarded');
+        const got = res.awarded;
+        const sum = got.reduce((s, r) => s + r.amount, 0);
+        if (got.length) log('info', `ManyChat бонус: начислено ${sum} (${got.map((r) => r.kind).join('+')})`, { phone: key });
+        for (const r of got) await tg(`🪙 <b>${esc(DESCR[r.kind])}</b>: +${r.amount} AVA Coins\n${who(meta, key)}\nEmail: <code>${esc(email)}</code> · Wix contact ${res.contact.created ? 'created' : 'found'}, loyalty account ${res.account.created ? 'created' : 'found'}`);
+        if (res.wixRefused) {
+          const h = res.wixRefused.hit;
+          log('info', `ManyChat бонус follow: отказ — в Wix уже есть бонус за подписку (${h.source} ${h.channel} ${h.at})`, { phone: key });
+          await tg(`⛔ <b>already got follow bonus (Wix)</b> — ${h.source === 'wix' ? `Wix rule «social media follow» (${esc(h.channel)})` : `earlier «${esc(DESCR.follow)}»`}, ${esc(h.at || 'date unknown')}. Not awarded.\n${who(meta, key)}\nEmail: <code>${esc(email)}</code>`);
+        }
+        if (res.checkFailed) {
+          log('error', `ManyChat бонус follow: историю Loyalty прочитать не удалось — не начислено: ${res.checkFailed.error.message}`, { phone: key });
+          await tg(`⚠️ <b>${esc(DESCR.follow)} NOT awarded</b> (${res.checkFailed.row.amount} coins) — could not read Wix Loyalty history. <b>Award manually after check</b> (Wix → Loyalty → this contact: no earlier social follow bonus)\n${who(meta, key)}\nEmail: <code>${esc(email)}</code>\n${esc(String(res.checkFailed.error.message).slice(0, 200))}`);
+        }
+        const followGot = got.some((r) => r.kind === 'follow');
+        if (followGot) await reply(key, T.awarded[lang](sum, C.signupAmount, signupLink(lang)), 'bonus awarded');
+        else if (got.length) await reply(key, T.storyAwarded[lang](sum), 'bonus awarded');
+        if (res.wixRefused) await reply(key, T.followAlready[lang](rewardsLink(lang)), 'follow bonus already in Wix');
+        else if (res.checkFailed) await reply(key, T.later[lang](), 'bonus delayed (check failed)');
       } catch (e) {
-        for (const r of rows) q.coinsSet.run('failed', String(e.message).slice(0, 300), null, null, iso(), r.rowId);
+        const left = rows.filter((r) => !r.done); // уже начисленные/отказанные не трогаем
+        const leftSum = left.reduce((s, r) => s + r.amount, 0);
+        for (const r of left) q.coinsSet.run('failed', String(e.message).slice(0, 300), null, null, iso(), r.rowId);
         log('error', `ManyChat бонус: Wix — ${e.message}`, { phone: key });
-        await tg(`⚠️ <b>Instagram bonus FAILED</b> (${esc(rows.map((r) => DESCR[r.kind]).join(' + '))}, ${total} coins) — award manually in Wix Loyalty\n${who(meta, key)}\nEmail: <code>${esc(email)}</code>\n${esc(String(e.message).slice(0, 200))}`);
+        await tg(`⚠️ <b>Instagram bonus FAILED</b> (${esc(left.map((r) => DESCR[r.kind]).join(' + '))}, ${leftSum} coins) — award manually in Wix Loyalty\n${who(meta, key)}\nEmail: <code>${esc(email)}</code>\n${esc(String(e.message).slice(0, 200))}`);
         await reply(key, T.later[lang](), 'bonus delayed');
       }
     })();

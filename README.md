@@ -277,11 +277,13 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 
 **Ограничения.** За подписку — один раз на Instagram-аккаунт и один раз на email (частичные уникальные индексы в `mc_coins`). Email уже получал → «Подарок на эту почту уже был начислен раньше…» + ссылка на кабинет, дальше обычный поток. Сторис — не чаще раза в 30 дней на аккаунт и на email.
 
+**Без задвоения с правилом Wix «Подписка в соцсетях 5»** (решение Влада 2.12: «задвоения не должно быть, но система должна работать»; правило Wix не трогаем). Перед начислением за подписку, если счёт Loyalty уже существовал, сервер читает его историю: `POST /loyalty-transactions/v1/loyalty-transactions/query`, фильтр `accountId $eq` + `transactionType $eq EARN`, `cursorPaging.limit 100`, до 10 страниц ([Query Loyalty Transactions](https://dev.wix.com/docs/api-reference/crm/loyalty-program/accounts/transactions/query-loyalty-transactions)). Бонус за подписку уже был, если у транзакции есть `earnInfo.followedSocialMedia.channel` (INSTAGRAM, FACEBOOK… — правило Wix, триггер `social_media_channel_followed`, любой канал, любое время), или `earnInfo.activityType` со словами social+follow, или наше `description` «Instagram follow bonus» / наш `idempotencyKey`. Тогда не начисляем: клиенту «Бонус за подписку у вас уже есть 🙂 …» + кабинет (HE/RU/EN, подпись AVA), Telegram «⛔ already got follow bonus (Wix)», запись `refused`. Историю прочитать не удалось (ошибка, нет прав `LOYALTY.READ_TRANSACTIONS`, больше 1000 транзакций) — тоже не начисляем: клиенту «подарок добавим в ближайшее время», Telegram «⚠️ … NOT awarded — Award manually after check», запись `failed` (`check: …`). Сторис в том же сообщении начисляется как обычно. Счёт только что создан — историю не читаем.
+
 **Сторис.** Триггер Story Mention → `POST /mc/story` → email уже известен (из прошлого бонуса, kv `mcemail:`) → +5 «Instagram story mention» и «спасибо»; лимит 30 дней → только «спасибо»; email неизвестен → «спасибо + на какую почту добавить 5 AVA Coins?» и ожидание email (kind story). Подписка и сторис до email — одно сообщение с почтой даёт оба начисления.
 
 **Telegram (EN).** Каждое начисление (🪙), отказ (⛔), выключенный `MC_COINS` (⏸) и ошибка Wix (⚠️ «award manually», клиенту — «подарок добавим в ближайшее время»).
 
-**Ключ Wix.** Тот же `WIX_API_KEY`; нужны права Contacts (чтение и создание) и Loyalty (чтение счёта, создание, начисление). Если ключ без Loyalty — первое начисление даст ⚠️ 403.
+**Ключ Wix.** Тот же `WIX_API_KEY`; нужны права Contacts (чтение и создание) и Loyalty (чтение счёта и транзакций — `LOYALTY.READ_TRANSACTIONS`, создание, начисление). Если ключ без Loyalty — первое начисление даст ⚠️ 403; без чтения транзакций — бонусы за подписку существующим счетам не начисляются (⚠️ award manually after check).
 
 ### Настройка ManyChat для бонусов (делает Влад)
 

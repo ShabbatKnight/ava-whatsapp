@@ -67,7 +67,44 @@ function createLoyalty({ apiKey, siteId, base, appId }, fetchImpl = (...a) => fe
     });
   }
 
-  return { configured, contactByEmail, account, earn };
+  // Все EARN-транзакции счёта (Wix Loyalty Transactions API, Query Loyalty Transactions):
+  //   POST /loyalty-transactions/v1/loyalty-transactions/query, фильтр accountId $eq + transactionType $eq EARN,
+  //   cursorPaging limit 100; https://dev.wix.com/docs/api-reference/crm/loyalty-program/accounts/transactions/query-loyalty-transactions
+  // Не дочитали все страницы (больше maxPages) — ошибка: решать по неполной истории нельзя.
+  async function earnTransactions(accountId, { maxPages = 10 } = {}) {
+    const out = []; let cursor = null;
+    for (let page = 0; page < maxPages; page++) {
+      const query = cursor
+        ? { cursorPaging: { limit: 100, cursor } }
+        : { filter: { accountId: { $eq: accountId }, transactionType: { $eq: 'EARN' } }, cursorPaging: { limit: 100 } };
+      const j = await wix('POST', '/loyalty-transactions/v1/loyalty-transactions/query', { query });
+      if (!Array.isArray(j.loyaltyTransactions)) throw new Error('Wix: в ответе нет loyaltyTransactions');
+      // страховка: фильтр мог не примениться — берём только транзакции этого счёта
+      out.push(...j.loyaltyTransactions.filter((t) => !t.accountId || t.accountId === accountId));
+      const m = j.pagingMetadata || {};
+      cursor = m.cursors && m.cursors.next;
+      if (!m.hasNext || !cursor) return out;
+    }
+    throw new Error(`Wix: больше ${maxPages * 100} транзакций — история не дочитана`);
+  }
+
+  return { configured, contactByEmail, account, earn, earnTransactions };
 }
 
-module.exports = { createLoyalty, guidFrom, isGuid };
+// Транзакция = бонус за подписку в соцсетях?
+//  • правило Wix «Подписка в соцсетях» (триггер social_media_channel_followed): earnInfo.followedSocialMedia.channel
+//    (INSTAGRAM, FACEBOOK…) или activityType со словами social + follow — любой канал, любое время;
+//  • наше начисление «Instagram follow bonus» (description) или наш idempotencyKey.
+// → { source: 'wix'|'ours', channel, at } или null
+function followTx(t, { description = 'Instagram follow bonus', idem = null } = {}) {
+  if (!t || (t.transactionType && t.transactionType !== 'EARN')) return null;
+  const e = t.earnInfo || {};
+  const at = String(t.createdDate || '').slice(0, 10);
+  if (e.followedSocialMedia) return { source: 'wix', channel: e.followedSocialMedia.channel || 'social', at };
+  const act = String(e.activityType || '');
+  if (/social/i.test(act) && /follow/i.test(act)) return { source: 'wix', channel: act, at };
+  if (t.description === description || (idem && t.idempotencyKey === idem)) return { source: 'ours', channel: 'INSTAGRAM', at };
+  return null;
+}
+
+module.exports = { createLoyalty, guidFrom, isGuid, followTx };
