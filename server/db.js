@@ -205,7 +205,7 @@ CREATE TABLE IF NOT EXISTS links (
     jobRetry: db.prepare("UPDATE mc_jobs SET status='scheduled', send_at=?, reason=?, updated_at=? WHERE id=? AND status='sending'"),
     jobCancel: db.prepare("UPDATE mc_jobs SET status='cancelled', reason=?, updated_at=? WHERE key=? AND status IN ('scheduled','skipped')"),
     // последнее серверное сообщение контакта (A3/A4/B3 обеих воронок; A1n/A2n и REC не считаются)
-    jobLastSent: db.prepare("SELECT MAX(sent_at) at FROM mc_jobs WHERE mc=? AND id<>? AND step IN ('A3','A4','B3') AND status IN ('sent','dry')"),
+    jobLastSent: db.prepare("SELECT MAX(sent_at) at FROM mc_jobs WHERE mc=? AND id<>? AND step IN ('A3','A4','B3') AND status IN ('sent', ?)"), // ? = 'dry' в dry, иначе 'sent'
     jobCounts: db.prepare('SELECT step, status, COUNT(*) n FROM mc_jobs WHERE created_at>=? GROUP BY step, status'),
     jobsStuck: db.prepare("SELECT * FROM mc_jobs WHERE status='sending' AND updated_at<?"),
     linkAdd: db.prepare('INSERT OR IGNORE INTO links (code,booking_id,lang,created_at) VALUES (?,?,?,?)'),

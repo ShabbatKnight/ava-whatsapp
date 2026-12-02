@@ -411,7 +411,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   const spotStatusApi = spotApi || createSpotApi({ url: (MC.spot || {}).url, token: cfg.INTERNAL_TOKEN });
   const spot = createMcSpot({ cfg, q, now, log, notifier, loyalty, spotApi: spotStatusApi,
     send: (key, text, buttons, why) => sendMcCard(key, text, buttons, why, 'spot'),
-    humanActive: (key) => humanActive(key), isStop, mcMeta, signupLink: (l) => coins.signupLink(l) });
+    humanActive: (key) => humanActive(key), isStop, mcMeta, signupLink: (l) => coins.signupLink(l), aiMode: () => MC.AI });
 
   // ---------- ManyChat: новый подписчик (/mc/follow) ----------
   // Синхронно: ManyChat ждёт текст приветствия в ответе External Request (Response mapping → поле ava_welcome).

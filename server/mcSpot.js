@@ -100,6 +100,38 @@ function e1AtFor(regMs, { tz = 'Asia/Jerusalem', blockDates = [], eventDay = nul
 }
 function e1DayFor(regMs, opts = {}) { return T.parts(new Date(e1AtFor(regMs, opts)), opts.tz || 'Asia/Jerusalem').ymd; }
 
+// Оценка писем цепочки Spot гостю (spotChain.js due(): часы 10–20, шаббат пт 14:00 – сб 20:00, пауза между письмами 40 ч):
+//   e1 — первое разрешённое ≥ max(день события + 1 в 10:00, T_reg + 12 ч), если раньше closesAt − 1 день;
+//   e2 — первое разрешённое ≥ max(день события + 3 в 10:00, e1 + 40 ч), если раньше closesAt − 1 день (при «не присылать письма» — нет);
+//   e3 — первое разрешённое ≥ max(closesAt − 2 дня, последнее письмо + 40 ч), если раньше closesAt − 3 ч.
+// → { e1, e2, e3 } в мс (null — письма не будет / неизвестно)
+const CHAIN_GAP = 40 * HOUR;
+function spotChainTimes({ regMs, eventDay = null, closesAt = null, optOut = false, tz = 'Asia/Jerusalem' }) {
+  const day = eventDay || T.parts(new Date(regMs), tz).ymd;
+  const ok = (t) => slotFor(t, { tz, hours: '10:00-20:00', shabbat: true }).at;
+  const d10 = (k) => T.localToUtc(T.addDays(day, k), 10, 0, tz).getTime();
+  const close = Date.parse(closesAt || '');
+  const before = (t, lim) => (t != null && (!Number.isFinite(close) || t < lim) ? t : null);
+  const e1 = before(ok(Math.max(d10(1), regMs + 12 * HOUR)), close - DAY);
+  const e2 = optOut || e1 == null ? null : before(ok(Math.max(d10(3), e1 + CHAIN_GAP)), close - DAY);
+  const prev = e2 || e1;
+  const e3 = Number.isFinite(close) && prev != null ? before(ok(Math.max(close - 2 * DAY, prev + CHAIN_GAP)), close - 3 * HOUR) : null;
+  return { e1, e2, e3 };
+}
+// Нижние границы DM по дням писем: в день письма не раньше оценка + 15 мин (рассылка пачками) + 30 мин.
+// extra — отдельные минимумы ({ymd, notBefore}); на один день берётся более поздний. → [{ymd, notBefore 'HH:MM'}]
+function chainBounds(times, { tz = 'Asia/Jerusalem', batchMin = 15, gapMin = 30, extra = [] } = {}) {
+  const m = new Map();
+  const put = (ymd, hm) => { if (!m.has(ymd) || T.hm(hm) > T.hm(m.get(ymd))) m.set(ymd, hm); };
+  for (const t of [times.e1, times.e2, times.e3]) {
+    if (t == null) continue;
+    const b = Math.ceil((t + (batchMin + gapMin) * MIN) / MIN) * MIN;
+    put(T.parts(new Date(t), tz).ymd, T.timeHM(new Date(b).toISOString(), tz));
+  }
+  for (const x of extra.filter(Boolean)) put(x.ymd, x.notBefore);
+  return [...m.entries()].map(([ymd, notBefore]) => ({ ymd, notBefore }));
+}
+
 // ---------- тексты (раздел 3, дословно) ----------
 const A1N = 'התמונות שלכם מחכות 🙂 לחצו כדי להיכנס לגלריה 👇\n\nYour photos are waiting — tap to open the gallery 👇';
 const A2N = 'רק עוד צעד קטן — אחרי הרשמה קצרה הגלריה נפתחת 🙂 👇\n\nOne small step left — the gallery opens right after a quick sign-up 👇';
@@ -188,7 +220,7 @@ const Q = {
 
 // deps: send(key, text, buttons, why) — отправка карточки через ManyChat (окно 24 ч проверяет сама);
 //       humanActive(key), isStop(text), mcMeta(key), signupLink(lang), loyalty (isMember)
-function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, humanActive, isStop, mcMeta, signupLink }) {
+function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, humanActive, isStop, mcMeta, signupLink, aiMode = null }) {
   const S = cfg.MC.spot;
   const C = cfg.MC.coins;
   const tz = cfg.TIMEZONE;
@@ -257,6 +289,8 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
     // новый визит (другой день) — незавершённые A3/A4 прошлого события больше не нужны
     const prev = before && (before.scan_at || before.reg_at);
     if (before && before.reg_at && prev && ymd(Date.parse(prev)) !== ymd(t)) cancel(before, ['A3', 'A4'], 'superseded by a new visit');
+    // гость Spot получает SPOT50, а не «ещё ₪20» за регистрацию из воронки подписчика
+    cancelKey(`follow:${m.id}:B3`, 'B3', m.id, 'Spot guest (scan) — gets SPOT50 instead');
     const row = q.spotGet.get(m.id);
     if (row.stopped_at) { log('info', 'Spot scan: гость писал STOP — без сообщений', ctx(m.id)); return { skipped: 'stopped' }; }
     if (mode() === 'off') { log('info', 'Spot scan: записан (MC_SPOT=off — без сообщений)', ctx(m.id)); return { skipped: 'MC_SPOT=off' }; }
@@ -330,9 +364,12 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
   const e1Opts = (row) => ({ tz, blockDates: cfg.BLOCK_DATES, eventDay: eventDayOf(row.event_id) });
   const e1Day = (row) => e1DayFor(Date.parse(row.reg_at), e1Opts(row));
   const e1At = (row) => e1AtFor(Date.parse(row.reg_at), e1Opts(row));
+  // границы DM по письмам цепочки (e1/e2/e3 + 45 мин) с отдельными минимумами extra
+  const bounds = (row, extra = []) => chainBounds(spotChainTimes({ regMs: Date.parse(row.reg_at), eventDay: eventDayOf(row.event_id), closesAt: row.closes_at, optOut: noMail(row), tz }),
+    { tz, batchMin: S.chainBatchMin, gapMin: S.chainGapMin, extra });
   // нижняя граница A3: T_reg + 1 ч; в пятницу (по Израилю) — T_reg + 30 мин (успеть до шаббата)
   const a3Floor = (reg) => reg + (T.parts(new Date(reg), tz).dow === 5 ? S.a3FriMin * MIN : S.a3MinHours * HOUR);
-  const a4Opts = (row, a3At) => ({ ...base(false), dir: 'back', floorMs: Math.max(now(), a3At + S.gapHours * HOUR), windowEndMs: winEnd(row.last_at), e1: { ymd: e1Day(row), notBefore: S.e1A4 } });
+  const a4Opts = (row, a3At) => ({ ...base(false), dir: 'back', floorMs: Math.max(now(), a3At + S.gapHours * HOUR), windowEndMs: winEnd(row.last_at), e1: bounds(row) });
   const a4Desired = (row) => winEnd(row.last_at) - S.a4BeforeEndMin * MIN;
 
   // A3: T_reg + 4 ч в тот же календарный день (позже, иначе раньше, но ≥ нижней границы). Не выходит — «A3+»:
@@ -345,9 +382,9 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
     const desired = reg + S.a3Hours * HOUR;
     if (!row.last_at) return plan(key, row.mc, 'A3', desired, { skip: 'no known chat activity (no scan/click/message) — window unknown' }, { ...opts, meta: { plus: false } });
     const e1 = { ymd: e1Day(row), notBefore: S.e1A3 };
-    const o = { ...base(false), floorMs: Math.max(now(), a3Floor(reg)), windowEndMs: winEnd(row.last_at), e1 };
+    const o = { ...base(false), floorMs: Math.max(now(), a3Floor(reg)), windowEndMs: winEnd(row.last_at), e1: bounds(row, [e1]) };
     const regDay = ymd(reg);
-    let r = null; let want = desired; let plus = false; let e1Used = e1;
+    let r = null; let want = desired; let plus = false; let e1Used = bounds(row, [e1]);
     for (const dir of ['forward', 'back']) {
       const x = slotFor(desired, { ...o, dir });
       if (x.at != null && ymd(x.at) === regDay) { r = x; break; }
@@ -356,7 +393,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
     if (!r) {
       const nextDay = T.addDays(regDay, 1);
       // A3+ — следующий день ≥ 12:00; если настоящий день e1 другой — и там ≥ 12:00 (A3+ не совпадает с e1)
-      e1Used = [{ ymd: nextDay, notBefore: S.e1A3 }, ...(e1.ymd !== nextDay ? [e1] : [])];
+      e1Used = bounds(row, [{ ymd: nextDay, notBefore: S.e1A3 }, e1]);
       want = T.localToUtc(nextDay, ...S.e1A3.split(':').map(Number), tz).getTime();
       const e1t = e1At(row);
       const oPlus = { ...o, e1: e1Used, floorMs: Math.max(o.floorMs, e1t + S.e1GapMin * MIN) }; // A3+ ≥ e1 + 30 мин
@@ -365,8 +402,9 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
       else {
         // последняя попытка (решение Влада 2.12): A3+ в настоящий день e1 не раньше e1 + 60 мин, в окне и в часах
         const w2 = e1t + S.e1LastMin * MIN;
-        const r2 = slotFor(w2, { ...o, dir: 'forward', e1: null, floorMs: Math.max(o.floorMs, w2) });
-        if (r2.at != null && ymd(r2.at) === e1.ymd) { r = r2; r.how = 'A3+ on e1 day (last attempt)'; want = w2; e1Used = [{ ymd: e1.ymd, notBefore: T.timeHM(iso(w2), tz) }]; } else r = { skip: `${r.skip}; last attempt on e1 day (≥ e1 + ${S.e1LastMin} min) does not fit either` };
+        const lastB = bounds(row);
+        const r2 = slotFor(w2, { ...o, dir: 'forward', e1: lastB, floorMs: Math.max(o.floorMs, w2) });
+        if (r2.at != null && ymd(r2.at) === e1.ymd) { r = r2; r.how = 'A3+ on e1 day (last attempt)'; want = w2; e1Used = bounds(row, [{ ymd: e1.ymd, notBefore: T.timeHM(iso(w2), tz) }]); } else r = { skip: `${r.skip}; last attempt on e1 day (≥ e1 + ${S.e1LastMin} min) does not fit either` };
       }
       plus = true;
     }
@@ -419,7 +457,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
       const left = Math.max(0, Math.round((we - now()) / MIN));
       const closes = `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][wp.dow]} ${wp.d}.${wp.m} ${T.timeHM(iso(we), tz)} (Israel) · in ${Math.floor(left / 60)}h${String(left % 60).padStart(2, '0')}m`;
       const book = `${cfg.SITE_URL}${lang === 'en' ? '' : `/${lang}`}/book-online`;
-      notify = tg(`💬 <b>Spot guest replied to slot offer</b> (${offer.step === 'A4' ? 'A4' : 'A3+'})\n${who(mc)} · lang ${lang.toUpperCase()}\n«${esc(String(text || '[attachment]').slice(0, 300))}»\nWindow closes ${closes}. Booking: ${esc(book)}\nDraft only (no auto-reply).`);
+      notify = tg(`💬 <b>Spot guest replied to slot offer</b> (${offer.step === 'A4' ? 'A4' : 'A3+'})\n${who(mc)} · lang ${lang.toUpperCase()}\n«${esc(String(text || '[attachment]').slice(0, 300))}»\nWindow closes ${closes}. Booking: ${esc(book)}\n${aiMode && aiMode() === 'off' ? 'AI off — reply manually.' : 'Draft only (no auto-reply).'}`);
       forceDraft = true;
     }
     if (fresh.reg_at && !fresh.stopped_at && !(fresh.closes_at && Date.parse(fresh.closes_at) <= now())) {
@@ -498,7 +536,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
     };
     // между серверными сообщениями одного контакта ≥ 3 ч (A3/A4/B3 вместе); ближе — перенос по правилам, иначе пропуск
     const msgGap = (o) => {
-      const last = (q.jobLastSent.get(j.mc, j.id) || {}).at;
+      const last = (q.jobLastSent.get(j.mc, j.id, mode() === 'dry' ? 'dry' : 'sent') || {}).at; // в on dry не считается
       const free = last ? Date.parse(last) + S.msgGapHours * HOUR : 0;
       if (!last || free <= now()) return null;
       const r = slotFor(free, { ...o, dir: 'forward', floorMs: free });
@@ -516,6 +554,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
     if (j.step === 'B3') {
       if (C.mode !== 'on') return done(j, 'skipped', 'MC_COINS=off');
       if (humanActive(key)) return done(j, 'cancelled', 'Vlad is handling this chat');
+      if (recentScan(key)) return done(j, 'cancelled', 'Spot guest (scan within 7 days) — gets SPOT50 instead');
       const c = q.chatGet.get(key);
       if (!c || !c.last_inbound_at || winEnd(c.last_inbound_at) <= now()) return done(j, 'skipped', 'window closed');
       const ob = { ...base(false), windowEndMs: winEnd(c.last_inbound_at) };
@@ -575,14 +614,14 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
     // A3 / A4
     if (humanActive(key)) return done(j, 'cancelled', 'handoff / Vlad is handling this chat');
     let a3 = null; let o;
-    if (j.step === 'A3') o = { ...base(false), windowEndMs: wEnd, e1: meta.e1 || { ymd: e1Day(row), notBefore: S.e1A3 } };
+    if (j.step === 'A3') o = { ...base(false), windowEndMs: wEnd, e1: bounds(row, [].concat(meta.e1 || { ymd: e1Day(row), notBefore: S.e1A3 })) };
     else {
       a3 = q.jobGet.get(sibling(j, 'A3'));
       // в режиме on A3 должен быть реально отправлен (dry не считается)
       if (!a3 || !(a3.status === 'sent' || (mode() === 'dry' && a3.status === 'dry'))) return done(j, 'skipped', `A3 not sent (${a3 ? a3.status : 'none'})`);
       if (/\+question/.test(a3.variant || '')) return done(j, 'skipped', 'A3+ already asked the slot question');
       if (noMail(row)) return done(j, 'skipped', 'email opt-out — no A4');
-      o = { ...base(false), windowEndMs: wEnd, e1: { ymd: e1Day(row), notBefore: S.e1A4 } };
+      o = { ...base(false), windowEndMs: wEnd, e1: bounds(row) };
       if (Date.parse(a3.sent_at) + S.gapHours * HOUR > now()) return done(j, 'skipped', `less than ${S.gapHours} h after A3`);
     }
     const g = gate(o); if (g) return g;
@@ -677,4 +716,4 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, loyalty, send, huma
   return { onScan, onClick, onRegistered, onInbound, onHandoff, recentScan, planB3, processDue, counts, runJob };
 }
 
-module.exports = { slotFor, createMcSpot, createSpotApi, closeDate, firstName, withParam, validMc, isSpotShabbat, A1N, A2N, A3, A4, Q, GALLERY_BTN, rtlLines, e1DayFor, e1AtFor, eventDayOf };
+module.exports = { slotFor, createMcSpot, createSpotApi, closeDate, firstName, withParam, validMc, isSpotShabbat, A1N, A2N, A3, A4, Q, GALLERY_BTN, rtlLines, e1DayFor, e1AtFor, eventDayOf, spotChainTimes, chainBounds };
