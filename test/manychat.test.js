@@ -198,7 +198,7 @@ test('24-часовое окно: черновик старше 24 ч с пос�
   assert.equal(s.M.calls.length, 0);
 });
 
-test('Влад отправил черновик со страницы → ушло через ManyChat, бот молчит 12 ч; «отвечу сам» тоже включает тишину', async () => {
+test('Влад отправил черновик со страницы → ушло через ManyChat, следующий вопрос снова идёт ИИ; «отвечу сам» включает тишину', async () => {
   const s = setupMc({ MC_AI: 'auto' }, [{ action: 'reply', reply: 'Ответ — Bit' }, { action: 'reply', reply: 'Ответ 3 — Bit' }]);
   await inbound(s, { text: 'вопрос 1' });
   s.now.add(60e3); await s.service.processAiDue();
@@ -207,13 +207,14 @@ test('Влад отправил черновик со страницы → уш�
   assert.equal(s.M.calls[0].body.data.content.messages[0].text, 'Исправленный ответ Влада');
   await inbound(s, { text: 'вопрос 2' }, 60e3);
   s.now.add(60e3); await s.service.processAiDue();
-  assert.equal(s.A.calls.length, 1, 'Влад в разговоре — модель не вызывается');
-  assert.equal(s.store.q.inboxRecent.all(1)[0].status, 'human');
-  // через 12 ч бот снова отвечает; «Don't send» на черновике другого контакта → тишина
-  s.now.add(13 * 3600e3);
+  assert.equal(s.A.calls.length, 2, 'после одобренного черновика бот продолжает беседу (решение 2.12)');
+});
+
+test('«Don\'t send (отвечу сам)» на черновике → бот молчит в этом чате', async () => {
+  const s = setupMc({ MC_AI: 'draft' }, [{ action: 'reply', reply: 'Черновик' }]);
   await inbound(s, { subscriber_id: '777', text: 'вопрос 3' });
   s.now.add(60e3); await s.service.processAiDue();
-  assert.equal(s.service.skipDraft(2).ok, true);
+  assert.equal(s.service.skipDraft(1).ok, true);
   assert.equal(s.service.humanActive('mc:777'), true);
 });
 

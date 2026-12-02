@@ -643,7 +643,8 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     if (!windowOpen(d.phone)) return { ok: false, error: isMcKey(d.phone) ? 'прошло 24 ч с последнего сообщения клиента — ответить можно только из приложения Instagram / ManyChat Live Chat' : 'прошло 24 ч с последнего сообщения клиента — ответить можно только из приложения' };
     await sendTo(d.phone, body.slice(0, isMcKey(d.phone) ? 1000 : 4000), 'ответ Влада через бота', 'owner');
     q.draftDone.run('sent', body, iso(), id);
-    q.chatUpsert.run({ phone: d.phone, inb: null, echo: iso(), out: null }); // Влад в разговоре — бот молчит HUMAN_SILENCE_HOURS
+    // Одобренный черновик — это ответ бота, а не «Влад ведёт диалог сам»: бот НЕ замолкает,
+    // следующий вопрос клиента снова придёт черновиком (решение Влада 2.12.2026).
     return { ok: true };
   }
   function skipDraft(id) {
