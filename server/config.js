@@ -110,6 +110,9 @@ function loadConfig(env = process.env) {
         hours: env.MC_SPOT_HOURS || '10:00-20:00',                 // A3, A4, B3
         visitHours: env.MC_SPOT_VISIT_HOURS || '09:00-22:00',      // A1n, A2n
         e1A3: env.MC_SPOT_E1_A3 || '12:00',                        // в день e1 A3 / A3+ не раньше
+        e1GapMin: Number(env.MC_SPOT_E1_GAP_MIN || 30),            // A3+ не раньше времени e1 + 30 мин
+        e1LastMin: Number(env.MC_SPOT_E1_LAST_MIN || 60),          // последняя попытка A3+: день e1 не раньше e1 + 60 мин
+        msgGapHours: Number(env.MC_SPOT_MSG_GAP_HOURS || 3),       // между серверными сообщениями одного контакта (A3/A4/B3) ≥ 3 ч
         e1A4: env.MC_SPOT_E1_A4 || '10:30',                        // в день e1 A4 не раньше
         igDays: Number(env.MC_SPOT_IG_DAYS || 7),                  // spot_ig: подавление приветствия /mc/follow
         statusRetryMin: Number(env.MC_SPOT_STATUS_RETRY_MIN || 10), // mc-status не ответил — повтор через N мин (пока открыто окно)
