@@ -171,7 +171,7 @@ function createSpotApi({ url, token, timeoutMs = 5000 }, fetchImpl = (...a) => f
       let j = null; try { j = await r.json(); } catch { /* не JSON */ }
       if (!r.ok || !j || j.ok === false) throw new Error(`mc-status ${r.status}`);
       return { registered: Boolean(j.registered), eventId: j.eventId || null, claimed: tri(j.claimed), unsub: Boolean(j.unsub), closesAt: j.closesAt || null,
-        booked: tri(j.booked), emailOptOut: j.emailOptOut === true, marketing: j.marketing === false ? false : null,
+        booked: tri(j.booked), emailOptOut: tri(j.emailOptOut), marketing: tri(j.marketing), // null — поля нет (старый Spot): решает сохранённое
         giftDeadline: Object.prototype.hasOwnProperty.call(j, 'giftDeadline') ? (j.giftDeadline || null) : undefined, // null — дедлайна нет; undefined — поля нет
         offerUrl: j.offerUrl || null,
         // для восстановления, если /mc/spot/registered не дошёл
@@ -291,10 +291,14 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       if (j.step === 'A1i' && introOnlyUnregistered() && regThisVisit(row)) continue; // такой A1i не уйдёт
       const t = Date.parse(j.send_at); out.push([t, t, j.step]);
     }
+    // наши обычные исходящие в этот чат (ответы ИИ, черновики Влада, сторис, коины) — тоже «другие сообщения»
+    for (const x of q.msgOutSince.all(mcKey(row.mc), iso(now() - 2 * DAY))) { const t = Date.parse(x.at); if (Number.isFinite(t)) out.push([t, t, `chat:${x.source || 'out'}`]); }
     const regs = [];
     if (row.reg_at) {
       regs.push([row.reg_at, row.event_id, row.closes_at, noMail(row), row.marketing]);
-      if (row.last_reg_at && Date.parse(row.last_reg_at) !== Date.parse(row.reg_at)) regs.push([row.last_reg_at, row.event_id, row.closes_at, noMail(row), row.marketing]);
+      if (row.last_reg_at && Date.parse(row.last_reg_at) !== Date.parse(row.reg_at)) {
+        regs.push([row.last_reg_at, row.event_id, row.closes_at, row.last_opt == null ? noMail(row) : Boolean(row.last_opt), row.last_marketing == null ? row.marketing : row.last_marketing]);
+      }
     }
     if (row.prev_reg_at) regs.push([row.prev_reg_at, row.prev_event_id, row.prev_closes_at, row.prev_opt, row.prev_marketing]);
     // d0 = регистрация + 5 мин; Spot сдвигает его на lastDmAt + 30 мин (последний наш DM к моменту регистрации)
@@ -556,7 +560,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   function onHandoff(key) {
     const mc = mcId(key);
     const row = q.spotGet.get(mc);
-    if (row) cancel(row, ['A3', 'A4'], 'handoff to Vlad');
+    if (row) cancel(row, ['A1i', 'A3', 'A4'], 'handoff to Vlad');
   }
 
   // гость Spot за последние MC_SPOT_IG_DAYS — приветствие B1 не для него; сторис ему начисляет Spot
@@ -642,14 +646,12 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       return deliver(j, key, `${A1I}\n${S.introUrl}`, [], 'spot intro');
     }
 
-    const deadline = deadlineOf(row);
     let a3 = null;
     if (j.step === 'A3') {
       if (!allowedNow(allowed(row, 'A3', { exceptId: j.id }))) return replan('not allowed now (five rules)');
     } else {
       a3 = q.jobGet.get(sibling(j, 'A3'));
       if (!a3 || !(a3.status === 'sent' || (mode() === 'dry' && a3.status === 'dry'))) return done(j, 'skipped', `A3 not sent (${a3 ? a3.status : 'none'})`);
-      if (noMail(row)) return done(j, 'skipped', 'email opt-out — no A4');
       if (!allowedNow(allowed(row, 'A4', { exceptId: j.id, a3At: Date.parse(a3.sent_at) }))) return replan('not allowed now (five rules)');
     }
     let st;
@@ -661,10 +663,15 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       return done(j, 'skipped', `${why}; no allowed time left in window`);
     }
     if (!st.registered) return done(j, 'skipped', 'not registered (mc-status)');
-    const optOut = noMail(row) || st.unsub || st.emailOptOut; // отписан от писем — только галерея, без подарка и A4
-    const noMkt = noMarketing(row) || st.marketing === false; // marketing=false — подарка нет (как в d0)
+    // согласия, имя, дедлайн и ссылки — из mc-status (Spot отвечает по владельцу mc); поля нет — сохранённые
+    const optOut = Boolean(st.unsub) || (st.emailOptOut == null ? noMail(row) : st.emailOptOut === true); // отписан — только галерея, без подарка и A4
+    const noMkt = st.marketing == null ? noMarketing(row) : st.marketing === false; // marketing=false — подарка нет (как в d0)
+    const https = (v) => (/^https:\/\//.test(String(v || '')) ? String(v) : null);
+    const giftUrl = https(st.giftUrl) || row.gift_url;
+    const deadline = st.giftDeadline === undefined ? deadlineOf(row) : st.giftDeadline === null ? null
+      : (Number.isFinite(Date.parse(st.giftDeadline)) ? Date.parse(st.giftDeadline) : deadlineOf(row));
     const lang = langOf(row.lang);
-    const name = row.name_conflict ? '' : firstName(row.name);
+    const name = row.name_conflict ? '' : firstName(st.name || row.name);
     const closes = st.closesAt || row.closes_at;
     const galleryClosed = closes && Date.parse(closes) <= now();
     const fmt = (t) => T.timeHM(iso(t), tz);
@@ -681,7 +688,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       if (gal) btns.push({ caption: t.gallery, url: gal });
       const pastDeadline = deadline != null && now() >= deadline;
       const gift = st.claimed !== true && !optOut && !noMkt && !pastDeadline;
-      if (gift) btns.push({ caption: t.gift, url: (row.gift_url && withParam(row.gift_url, 'c', 'dm-a3')) || GIFT_FALLBACK('dm-a3') });
+      if (gift) btns.push({ caption: t.gift, url: (giftUrl && withParam(giftUrl, 'c', 'dm-a3')) || GIFT_FALLBACK('dm-a3') });
       if (!btns.length) return done(j, 'skipped', 'no links (no galleryUrl, gift not offered)');
       if (optOut) j.variant += '+optout'; else if (noMkt) j.variant += '+no_marketing'; else if (pastDeadline) j.variant += '+past_deadline';
       // без дедлайна (обычный QR) — вторая строка без «24 ч» (раздел 3 спецификации)
@@ -699,7 +706,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       j.variant = `a4g:${st.claimed === true ? 'claimed' : 'booked'}`;
       let gtext = A4G[lang](name);
       if (lang === 'he') gtext = rtlLines(gtext);
-      const offer = st.offerUrl || row.offer_url;
+      const offer = https(st.offerUrl) || row.offer_url;
       return deliver(j, key, gtext, [{ caption: A4G.btn[lang], url: (offer && withParam(offer, 'c', 'dm-a4g')) || OFFER_FALLBACK }], 'gift card offer (A4g)');
     }
     if (deadline == null) return done(j, 'skipped', 'no gift deadline (regular QR) and not claimed/booked — no A4');
@@ -709,7 +716,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     const hours = Math.floor((deadline - now()) / HOUR);
     let text = A4[lang](name, hours, until(lang, fmt(deadline), tomorrow));
     if (lang === 'he') text = rtlLines(text);
-    return deliver(j, key, text, [{ caption: A4.btn[lang], url: (row.gift_url && withParam(row.gift_url, 'c', 'dm-a4')) || GIFT_FALLBACK('dm-a4') }], 'gift deadline reminder');
+    return deliver(j, key, text, [{ caption: A4.btn[lang], url: (giftUrl && withParam(giftUrl, 'c', 'dm-a4')) || GIFT_FALLBACK('dm-a4') }], 'gift deadline reminder');
   }
 
   let busy = false;

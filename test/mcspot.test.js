@@ -1040,3 +1040,84 @@ test('сетка: 7 дней × 10 времён регистрации × 4 за
   assert.ok(stat.A1i > 0 && stat.A4 > 0, JSON.stringify(stat));
   if (process.env.GRID_STATS) console.log('grid', JSON.stringify(stat));
 });
+
+// ---------- раунд 16 ----------
+test('Р16-1: пара — согласия второй почты не сливаются с первой; решает mc-status; её e2 — по её согласию; prev_marketing — от первой', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z'); // первая: marketing, без отказа
+  s.now.set('2026-12-06T10:20:00Z');
+  s.service.handleSpotRegistered(reg({ name: 'Rina', regAt: '2026-12-06T10:20:00Z', emailOptOut: true, marketing: false })); // вторая: отказ
+  let row = s.store.q.spotGet.get(ID);
+  assert.equal(row.email_opt_out, 0); assert.equal(row.marketing, 1, 'согласия первой регистрации');
+  assert.equal(row.last_opt, 1); assert.equal(row.last_marketing, 0);
+  assert.equal(job(s, 'A4').status, 'scheduled', 'A4 по первой регистрации');
+  // правило 4: письма второй почты — без e2 (отказ), первой — с e2
+  const msgs = s.service.spotInspect().messages(ID, 'A4', job(s, 'A4').id).map((x) => x[2]);
+  assert.equal(msgs.filter((x) => x === 'e2').length, 1, 'e2 только у первой почты');
+  assert.equal(msgs.filter((x) => x === 'e1').length, 2);
+  // при отправке решает mc-status (Spot отвечает по владельцу mc): отказ → A3 без подарка
+  s.S.st[ID] = { emailOptOut: true };
+  await at(s, '2026-12-06T14:00:00Z');
+  assert.doesNotMatch(s.MC.texts().at(-1), /₪50/); assert.match(job(s, 'A3').variant, /optout/);
+  // mc-status: emailOptOut=false перекрывает сохранённый отказ
+  const t = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(t, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z');
+  t.store.db.prepare('UPDATE mc_spot SET email_opt_out=1 WHERE mc=?').run(ID);
+  t.S.st[ID] = { emailOptOut: false, marketing: true };
+  await at(t, '2026-12-06T14:00:00Z');
+  assert.match(t.MC.texts().at(-1), /₪50/);
+  // новый визит: prev_marketing — от первой регистрации прошлого события
+  s.now.set('2026-12-11T08:00:00Z'); s.service.handleSpotScan(m());
+  s.service.handleSpotRegistered(reg({ eventId: 'ev-1112', regAt: '2026-12-11T08:05:00Z', closesAt: '2026-12-18T22:00:00Z' }));
+  row = s.store.q.spotGet.get(ID);
+  assert.equal(row.prev_marketing, 1); assert.equal(row.prev_opt, 0);
+});
+
+test('Р16-2: правило 4 — наши обычные исходящие в чат (ответ ИИ / сторис / коины) тоже «другие сообщения»: A3 переносится', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z'); // A3 16:00
+  s.store.q.msgAdd.run(`mc:${ID}`, '2026-12-06T13:50:00.000Z', 'out', 'ai', 'ответ ИИ'); // 15:50 — ответ бота (не spot)
+  await at(s, '2026-12-06T14:00:00Z');
+  assert.equal(job(s, 'A3').status, 'scheduled'); assert.equal(job(s, 'A3').send_at, '2026-12-06T14:20:00.000Z', '15:50 + 30 = 16:20');
+  await at(s, '2026-12-06T14:20:00Z');
+  assert.equal(job(s, 'A3').status, 'sent');
+  // сообщения самой воронки (source='spot') — не дублируются из таблицы messages
+  const kinds = s.service.spotInspect().messages(ID, 'A4', job(s, 'A4').id).map((x) => x[2]);
+  assert.ok(kinds.includes('A3')); assert.ok(kinds.includes('chat:ai')); assert.ok(!kinds.some((k) => k === 'chat:spot'));
+});
+
+test('Р16-3: bot_off (Влад ведёт диалог сам) → A1i, A3, A4 отменяются', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m());
+  assert.equal(job(s, 'A1i').status, 'scheduled');
+  s.now.set('2026-12-06T09:20:00Z'); await say(s, 'шалом');
+  const r = s.service.handleMcInbound(m({ text: 'привет', bot_off: 'true' })); if (r && r.done) await r.done;
+  assert.equal(job(s, 'A1i').status, 'cancelled'); assert.match(job(s, 'A1i').reason, /handoff/);
+  const t = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(t, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z');
+  t.now.set('2026-12-06T11:00:00Z');
+  const r2 = t.service.handleMcInbound(m({ text: 'вопрос', bot_off: 'yes' })); if (r2 && r2.done) await r2.done;
+  assert.equal(job(t, 'A3').status, 'cancelled'); assert.equal(job(t, 'A4').status, 'cancelled');
+});
+
+test('Р16-4: при отправке имя, дедлайн и ссылки — из mc-status (владелец mc), иначе сохранённые', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z');
+  s.S.st[ID] = { name: 'Noa Cohen', giftDeadline: '2026-12-07T13:00:00Z', giftUrl: 'https://spot.anivea.com/spot/go/ev-0612/gift?t=owner' };
+  await at(s, '2026-12-06T14:00:00Z');
+  const card = s.MC.sends().at(-1).data.content.messages[0];
+  assert.match(card.text, /^‏?Noa, /); assert.match(card.text, /עד מחר ב-15:00/);
+  assert.match(card.buttons[1].url, /t=owner/);
+  // поле giftDeadline: null в mc-status — дедлайна нет («небольшой подарок»)
+  const t = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(t, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z');
+  t.S.st[ID] = { giftDeadline: null };
+  await at(t, '2026-12-06T14:00:00Z');
+  assert.match(t.MC.texts().at(-1), /ומתנה קטנה/);
+  // mc-status без полей — сохранённые (Dana, ссылка tok1)
+  const u = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(u, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z');
+  await at(u, '2026-12-06T14:00:00Z');
+  const c2 = u.MC.sends().at(-1).data.content.messages[0];
+  assert.match(c2.text, /^‏?Dana, /); assert.match(c2.buttons[1].url, /t=tok1/);
+});

@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS mc_spot (
   stopped_at TEXT, stop_reason TEXT, replied_a4_at TEXT, name_conflict INTEGER DEFAULT 0, gift_deadline TEXT, marketing INTEGER DEFAULT 1, offer_url TEXT, no_deadline INTEGER DEFAULT 0,
   prev_reg_at TEXT, prev_event_id TEXT, prev_closes_at TEXT, prev_marketing INTEGER, prev_opt INTEGER, -- прошлая регистрация (письма её цепочки)
   last_click_at TEXT, -- последнее нажатие кнопки в этом визите (повторное нажатие сдвигает A3)
+  last_opt INTEGER, last_marketing INTEGER, -- согласия последней регистрации (вторая почта пары) — только для оценки её писем
   last_reg_at TEXT, -- последняя регистрация того же события (повтор формы / пара): d0 = last_reg_at + 5 мин
   updated_at TEXT NOT NULL
 );
@@ -99,7 +100,7 @@ CREATE TABLE IF NOT EXISTS links (
 
   // миграция: колонка name_conflict (базы, созданные ранними сборками 0.8.0)
   const spotCols = db.prepare('PRAGMA table_info(mc_spot)').all().map((c) => c.name);
-  for (const [c, def] of [['name_conflict', 'INTEGER DEFAULT 0'], ['gift_deadline', 'TEXT'], ['marketing', 'INTEGER DEFAULT 1'], ['offer_url', 'TEXT'], ['no_deadline', 'INTEGER DEFAULT 0'], ['prev_reg_at', 'TEXT'], ['prev_event_id', 'TEXT'], ['prev_closes_at', 'TEXT'], ['prev_marketing', 'INTEGER'], ['prev_opt', 'INTEGER'], ['last_reg_at', 'TEXT'], ['last_click_at', 'TEXT']]) if (!spotCols.includes(c)) db.exec(`ALTER TABLE mc_spot ADD COLUMN ${c} ${def}`);
+  for (const [c, def] of [['name_conflict', 'INTEGER DEFAULT 0'], ['gift_deadline', 'TEXT'], ['marketing', 'INTEGER DEFAULT 1'], ['offer_url', 'TEXT'], ['no_deadline', 'INTEGER DEFAULT 0'], ['prev_reg_at', 'TEXT'], ['prev_event_id', 'TEXT'], ['prev_closes_at', 'TEXT'], ['prev_marketing', 'INTEGER'], ['prev_opt', 'INTEGER'], ['last_reg_at', 'TEXT'], ['last_click_at', 'TEXT'], ['last_opt', 'INTEGER'], ['last_marketing', 'INTEGER']]) if (!spotCols.includes(c)) db.exec(`ALTER TABLE mc_spot ADD COLUMN ${c} ${def}`);
 
   const q = {
     insertSend: db.prepare(`INSERT OR IGNORE INTO sends (key,kind,ref,phone,lang,template,params,button,meta,status,send_at,created_at,updated_at)
@@ -180,8 +181,8 @@ CREATE TABLE IF NOT EXISTS links (
     // STOP навсегда — и до первого скана (строка создаётся)
     spotStopAny: db.prepare(`INSERT INTO mc_spot (mc,stopped_at,stop_reason,updated_at) VALUES (?,?,?,?)
       ON CONFLICT(mc) DO UPDATE SET stopped_at=COALESCE(stopped_at,excluded.stopped_at), stop_reason=COALESCE(stop_reason,excluded.stop_reason), updated_at=excluded.updated_at`),
-    spotReg: db.prepare(`INSERT INTO mc_spot (mc,reg_at,last_reg_at,event_id,name,lang,gallery_url,gift_url,closes_at,email_opt_out,marketing,gift_deadline,offer_url,no_deadline,updated_at)
-      VALUES (@mc,@reg_at,@reg_at,@event_id,@name,@lang,@gallery_url,@gift_url,@closes_at,@opt,@marketing,@gift_deadline,@offer_url,@no_deadline,@now)
+    spotReg: db.prepare(`INSERT INTO mc_spot (mc,reg_at,last_reg_at,last_opt,last_marketing,event_id,name,lang,gallery_url,gift_url,closes_at,email_opt_out,marketing,gift_deadline,offer_url,no_deadline,updated_at)
+      VALUES (@mc,@reg_at,@reg_at,@opt,@marketing,@event_id,@name,@lang,@gallery_url,@gift_url,@closes_at,@opt,@marketing,@gift_deadline,@offer_url,@no_deadline,@now)
       ON CONFLICT(mc) DO UPDATE SET
         -- то же событие (повтор формы): первая регистрация побеждает; другое имя → name_conflict (тексты без имени)
         name_conflict=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id
@@ -191,8 +192,12 @@ CREATE TABLE IF NOT EXISTS links (
         gallery_url=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN COALESCE(gallery_url,@gallery_url) ELSE @gallery_url END,
         gift_url=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN COALESCE(gift_url,@gift_url) ELSE @gift_url END,
         closes_at=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN COALESCE(closes_at,@closes_at) ELSE @closes_at END,
-        email_opt_out=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN MAX(email_opt_out,@opt) ELSE @opt END,
-        marketing=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN MIN(COALESCE(marketing,1),@marketing) ELSE @marketing END,
+        -- согласия не сливаются: остаются от первой регистрации (при отправке решает mc-status по владельцу mc);
+        -- согласия повторной регистрации (вторая почта) — в last_opt / last_marketing, только для оценки её писем (правило 4)
+        email_opt_out=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN email_opt_out ELSE @opt END,
+        marketing=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN COALESCE(marketing,@marketing) ELSE @marketing END,
+        last_opt=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id AND @reg_at < COALESCE(last_reg_at,reg_at) THEN last_opt ELSE @opt END,
+        last_marketing=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id AND @reg_at < COALESCE(last_reg_at,reg_at) THEN last_marketing ELSE @marketing END,
         -- новое событие: прошлая регистрация уходит в prev_* (её письма ещё идут)
         prev_reg_at=CASE WHEN reg_at IS NOT NULL AND event_id IS NOT @event_id THEN reg_at ELSE prev_reg_at END,
         prev_event_id=CASE WHEN reg_at IS NOT NULL AND event_id IS NOT @event_id THEN event_id ELSE prev_event_id END,
@@ -223,6 +228,8 @@ CREATE TABLE IF NOT EXISTS links (
     jobCancel: db.prepare("UPDATE mc_jobs SET status='cancelled', reason=?, updated_at=? WHERE key=? AND status IN ('scheduled','skipped')"),
     // все задания контакта (правило 4 — другие сообщения этому человеку)
     jobsByMc: db.prepare('SELECT * FROM mc_jobs WHERE mc=?'),
+    // наши обычные исходящие в чат (ИИ, черновики Влада, сторис, коины, приветствие) — кроме сообщений воронки (source='spot')
+    msgOutSince: db.prepare("SELECT at, source FROM messages WHERE phone=? AND dir='out' AND (source IS NULL OR source<>'spot') AND at>=?"),
     // последнее реально отправленное серверное DM воронки A (A1i/A3/A4) — для d0 в Spot (раунд 14: d0 ≥ lastDmAt + 30 мин)
     jobLastDm: db.prepare("SELECT MAX(sent_at) at FROM mc_jobs WHERE mc=? AND step IN ('A1i','A3','A4') AND status='sent'"),
     jobCounts: db.prepare('SELECT step, status, COUNT(*) n FROM mc_jobs WHERE created_at>=? GROUP BY step, status'),

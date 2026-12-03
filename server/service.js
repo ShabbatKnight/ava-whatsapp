@@ -464,7 +464,10 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       return { status: 'dup' };
     }
     q.chatUpsert.run({ phone: key, inb: iso(), echo: null, out: null });
-    if (m.botOff) silence(key); // поле bot_off в ManyChat (Влад ведёт диалог сам)
+    if (m.botOff) { // поле bot_off в ManyChat (Влад ведёт диалог сам): бот молчит, DM воронки Spot отменяются
+      silence(key);
+      try { spot.onHandoff(key); } catch (e) { log('error', `Spot handoff (bot_off): ${e.message}`, ctx); }
+    }
     q.msgAdd.run(key, iso(), 'in', null, m.text);
     let spotRes = null;
     try { spotRes = spot.onInbound(key, m.text); } catch (e) { log('error', `Spot: ${e.message}`, ctx); }
