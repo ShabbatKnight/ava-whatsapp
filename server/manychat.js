@@ -1,4 +1,4 @@
-// ManyChat: второй канал ИИ-ответов — Instagram Direct и Facebook Messenger.
+// ManyChat: второй канал ИИ-ответов — Instagram Direct, Facebook Messenger (и TikTok — вход с 0.8.3).
 // Вход: правило Default Reply в ManyChat → действие External Request POST /mc/inbound (заголовок X-AVA-Key = MC_SECRET).
 // Выход: ManyChat API POST /fb/sending/sendContent (Bearer MC_API_TOKEN), формат Dynamic Block v2.
 // Контакт хранится под ключом mc:<subscriber_id> — с телефонами WhatsApp не смешивается.
@@ -16,17 +16,47 @@ function clean(v, max = 200) {
   return s.slice(0, max);
 }
 
+// Канал ManyChat (0.8.3: один контакт на человека, каналы разные). В теле External Request поле channel пишется руками
+// в каждой автоматизации: instagram|ig (или нет поля) → instagram; facebook|fb|messenger → facebook; tiktok|tt → tiktok.
+const CH_SHORT = { instagram: 'ig', facebook: 'fb', tiktok: 'tt' };
+const CH_LONG = { ig: 'instagram', fb: 'facebook', tt: 'tiktok' };
+function normChannel(v) {
+  const ch = clean(v, 20).toLowerCase();
+  if (ch.startsWith('fb') || ch.startsWith('facebook') || ch === 'messenger') return 'facebook';
+  if (ch === 'tt' || ch.startsWith('tiktok')) return 'tiktok';
+  return 'instagram';
+}
+// короткий код канала: 'ig' | 'fb' | 'tt' (пусто / неизвестно → 'ig')
+const shortChannel = (v) => (['ig', 'fb', 'tt'].includes(String(v || '').toLowerCase()) ? String(v).toLowerCase() : CH_SHORT[normChannel(v)]);
+
+/**
+ * Содержимое sendContent (Dynamic Block v2) по каналу ManyChat.
+ *  • instagram — content.type = "instagram" (manychat.github.io/dynamic_block_docs/channels: "instagram", "whatsapp", "telegram");
+ *  • facebook (Messenger) — поле type НЕ ставится: формат Facebook по умолчанию («Response Reference for Facebook Automation»);
+ *    без message_tag — только внутри 24 ч после сообщения человека (иначе код 3011);
+ *  • tiktok — в документации ManyChat Dynamic Block / sendContent TikTok НЕ описан (на 3.12.2026). Ставим "tiktok" по аналогии;
+ *    НЕ ПРОВЕРЕНО — перед включением отправки в TikTok проверить тестовым вызовом. Окно TikTok — 48 ч, до 10 сообщений подряд.
+ * messages — массив сообщений v2 ([{type:'text', text, buttons?}]).
+ */
+function contentFor(channel, messages) {
+  const ch = CH_LONG[channel] || normChannel(channel);
+  const content = { messages, actions: [], quick_replies: [] };
+  if (ch === 'instagram') content.type = 'instagram';
+  else if (ch === 'tiktok') content.type = 'tiktok'; // не проверено (см. выше)
+  return content;
+}
+const sendPayload = (subscriberId, channel, messages) => ({ subscriber_id: subscriberId, data: { version: 'v2', content: contentFor(channel, messages) } });
+
 /**
  * Тело External Request → входящее сообщение. null — если тело не годится.
- * Ждём: {subscriber_id, channel: instagram|facebook, text, first_name, last_name, ig_username, language, last_input_text,
+ * Ждём: {subscriber_id, channel: instagram|facebook|tiktok (ig|fb|tt), text, first_name, last_name, ig_username, language, last_input_text,
  *        live_chat_url?, bot_off?}
  */
 function parseInbound(body) {
   if (!body || typeof body !== 'object') return null;
   const id = clean(body.subscriber_id ?? body.contact_id ?? body.user_id ?? body.id, 30);
   if (!/^\d{1,20}$/.test(id)) return null; // как validMc в mcSpot.js
-  const ch = clean(body.channel, 20).toLowerCase();
-  const channel = ch.startsWith('fb') || ch.startsWith('facebook') || ch === 'messenger' ? 'facebook' : 'instagram';
+  const channel = normChannel(body.channel);
   const text = clean(body.text, 2000) || clean(body.last_input_text, 2000);
   const off = clean(body.bot_off, 10).toLowerCase();
   const chat = clean(body.live_chat_url, 300);
@@ -34,6 +64,7 @@ function parseInbound(body) {
     id,
     key: mcKey(id),
     channel,
+    ch: CH_SHORT[channel], // 'ig' | 'fb' | 'tt' — канал для воронки Spot и лидов
     text,
     firstName: clean(body.first_name, 60),
     lastName: clean(body.last_name, 60),
@@ -50,7 +81,7 @@ function cap20(s) {
   return g.length <= 20 ? String(s) : g.slice(0, 20).join('').trim();
 }
 
-const CHANNEL_LABEL ={ instagram: 'Instagram', facebook: 'Messenger' };
+const CHANNEL_LABEL = { instagram: 'Instagram', facebook: 'Messenger', tiktok: 'TikTok' };
 
 // Правила канала для модели — идут в «Данные из системы» (некэшируемая часть промпта). Общие для сервиса и /admin/eval.
 function mcRules(label, who) {
@@ -98,9 +129,7 @@ function createManychat({ apiToken, base = 'https://api.manychat.com', timeoutMs
   // Текст в Instagram Direct / Messenger. message_tag не ставим: бот отвечает только внутри 24-часового окна
   // (тег HUMAN_AGENT по правилам Meta — только для ответов живого человека).
   async function sendText(id, channel, text) {
-    const content = { messages: [{ type: 'text', text: String(text).slice(0, 1000) }], actions: [], quick_replies: [] };
-    if (channel === 'instagram') content.type = 'instagram'; // для Messenger тип не указывается (формат Facebook по умолчанию)
-    return call('/fb/sending/sendContent', { subscriber_id: subId(id), data: { version: 'v2', content } });
+    return call('/fb/sending/sendContent', sendPayload(subId(id), channel, [{ type: 'text', text: String(text).slice(0, 1000) }]));
   }
 
   // Текст + до 3 URL-кнопок (воронка Spot). Dynamic Block v2: у сообщения type text поле buttons [{type:'url', caption, url}]
@@ -111,9 +140,7 @@ function createManychat({ apiToken, base = 'https://api.manychat.com', timeoutMs
       .map((b) => ({ type: 'url', caption: cap20(b.caption), url: String(b.url) }));
     const msg = { type: 'text', text: String(text).slice(0, 640) };
     if (btns.length) msg.buttons = btns;
-    const content = { messages: [msg], actions: [], quick_replies: [] };
-    if (channel === 'instagram') content.type = 'instagram';
-    return call('/fb/sending/sendContent', { subscriber_id: subId(id), data: { version: 'v2', content } });
+    return call('/fb/sending/sendContent', sendPayload(subId(id), channel, [msg]));
   }
 
   async function addTag(id, tagName) {
@@ -123,4 +150,4 @@ function createManychat({ apiToken, base = 'https://api.manychat.com', timeoutMs
   return { configured, sendText, sendCard, addTag };
 }
 
-module.exports = { createManychat, parseInbound, isMcKey, mcKey, mcId, mcRules, CHANNEL_LABEL, clean, cap20 };
+module.exports = { createManychat, parseInbound, isMcKey, mcKey, mcId, mcRules, CHANNEL_LABEL, clean, cap20, normChannel, shortChannel, contentFor, sendPayload, CH_SHORT, CH_LONG };

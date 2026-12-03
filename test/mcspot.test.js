@@ -1321,3 +1321,123 @@ test('сетка с MC_SPOT_CONFIRM=on: A2r сразу у каждого зар�
   assert.ok(stat.A3 >= stat.reg * 0.8, `A3 ушёл у ${stat.A3} из ${stat.reg}`);
   if (process.env.GRID_STATS) console.log('grid confirm', JSON.stringify(stat));
 });
+
+// ---------- 0.8.3: та же воронка из Messenger (fb) и TikTok (tt) ----------
+const { contentFor, sendPayload, shortChannel, normChannel } = require('../server/manychat');
+const { funnelChannelAllowed, parseSrc } = require('../server/mcSpot');
+const spotRow = (s) => s.store.q.spotGet.get(ID);
+
+test('0.8.3 каналы: parseInbound fb/tt/ig (поле channel; нет поля — ig); shortChannel; src из Spot', () => {
+  assert.equal(parseInbound({ id: ID }).channel, 'instagram'); assert.equal(parseInbound({ id: ID }).ch, 'ig');
+  for (const v of ['fb', 'facebook', 'Messenger', 'FB']) assert.equal(parseInbound({ id: ID, channel: v }).ch, 'fb', v);
+  for (const v of ['tt', 'tiktok', 'TikTok']) { const p = parseInbound({ id: ID, channel: v }); assert.equal(p.ch, 'tt', v); assert.equal(p.channel, 'tiktok'); }
+  for (const v of ['ig', 'instagram', '', '{{channel}}', 'whatever']) assert.equal(parseInbound({ id: ID, channel: v }).ch, 'ig', v);
+  assert.equal(shortChannel('tt'), 'tt'); assert.equal(shortChannel('facebook'), 'fb'); assert.equal(shortChannel(undefined), 'ig'); assert.equal(normChannel('tt'), 'tiktok');
+  assert.equal(parseSrc('FB'), 'fb'); assert.equal(parseSrc('tt'), 'tt'); assert.equal(parseSrc('sign'), null); assert.equal(parseSrc(null), null);
+});
+
+test('0.8.3 sendContent по каналу: Instagram type=instagram, Messenger без type, TikTok type=tiktok (не проверено, за выключателем)', async () => {
+  const msgs = [{ type: 'text', text: 'hi', buttons: [{ type: 'url', caption: 'Go', url: 'https://x.test' }] }];
+  assert.deepEqual(contentFor('ig', msgs), { type: 'instagram', messages: msgs, actions: [], quick_replies: [] });
+  assert.deepEqual(contentFor('instagram', msgs), contentFor('ig', msgs));
+  assert.deepEqual(contentFor('fb', msgs), { messages: msgs, actions: [], quick_replies: [] }, 'Messenger: формат Facebook по умолчанию, без type');
+  assert.equal(contentFor('facebook', msgs).type, undefined);
+  assert.equal(contentFor('tt', msgs).type, 'tiktok'); assert.equal(contentFor('tiktok', msgs).type, 'tiktok');
+  assert.deepEqual(sendPayload(42, 'fb', msgs), { subscriber_id: 42, data: { version: 'v2', content: { messages: msgs, actions: [], quick_replies: [] } } });
+  // клиент ManyChat строит payload тем же способом
+  const M2 = mcApi(); const mc = createManychat({ apiToken: 't', base: 'https://mc.test' }, M2.fetch);
+  await mc.sendCard('5', 'facebook', 'txt', [{ caption: 'A', url: 'https://a.test' }]); await mc.sendText('5', 'tiktok', 'txt'); await mc.sendText('5', 'instagram', 'txt');
+  assert.deepEqual(M2.sends().map((b) => b.data.content.type), [undefined, 'tiktok', 'instagram']);
+});
+
+test('0.8.3 MC_SPOT_CHANNELS: по умолчанию только ig; список через запятую; мусор отбрасывается', () => {
+  assert.deepEqual(loadConfig({}).MC.spot.channels, ['ig']);
+  assert.deepEqual(loadConfig({ MC_SPOT_CHANNELS: 'ig,fb' }).MC.spot.channels, ['ig', 'fb']);
+  assert.deepEqual(loadConfig({ MC_SPOT_CHANNELS: ' FB; tt , xx,fb' }).MC.spot.channels, ['fb', 'tt']);
+  assert.equal(funnelChannelAllowed(['ig'], 'ig'), true); assert.equal(funnelChannelAllowed(['ig'], undefined), true, 'старые записи без канала = ig');
+  assert.equal(funnelChannelAllowed(['ig'], 'fb'), false); assert.equal(funnelChannelAllowed(['ig'], 'tt'), false); assert.equal(funnelChannelAllowed(['ig', 'tt'], 'tt'), true);
+});
+
+for (const ch of ['fb', 'tt']) {
+  test(`0.8.3 визит из ${ch}: канал хранится; A1i/A3/A4/A2r — «skip: channel ${ch}», в ManyChat ничего не уходит; скан и регистрация считаются`, async () => {
+    const s = setup({ MC_SPOT_CONFIRM: 'on' }, '2026-12-06T09:00:00Z');
+    s.service.handleSpotScan(m({ channel: ch }));
+    assert.equal(spotRow(s).channel, ch);
+    assert.equal(job(s, 'A1i').status, 'skipped'); assert.match(job(s, 'A1i').reason, new RegExp(`^skip: channel ${ch}`));
+    assert.equal(job(s, 'REC').status, 'scheduled', 'REC (проверка регистрации без сообщения) — как обычно');
+    s.now.set('2026-12-06T09:02:00Z'); s.service.handleSpotClick(m({ channel: ch }));
+    s.now.set('2026-12-06T09:05:00Z');
+    const r = s.service.handleSpotRegistered(reg({ regAt: '2026-12-06T09:05:00Z' })); if (r.done) await r.done;
+    assert.equal(r.status, 200);
+    assert.equal(job(s, 'A3').status, 'skipped'); assert.match(job(s, 'A3').reason, /^skip: channel/);
+    assert.equal(job(s, 'A4').status, 'skipped'); assert.match(job(s, 'A4').reason, /^skip: channel/);
+    assert.equal(a2rJobs(s).length, 0, 'A2r не создаётся');
+    for (const t of ['2026-12-06T10:00:00Z', '2026-12-06T13:05:00Z', '2026-12-07T08:00:00Z', '2026-12-07T09:00:00Z']) await at(s, t);
+    assert.equal(s.MC.sends().length, 0, 'ни одного sendContent');
+    // сообщение человека в том же канале — продлевает окно, но сообщений воронки нет
+    s.now.set('2026-12-07T09:10:00Z'); await say(s, 'שאלה'); // say() — без channel → ig: другой канал, окно визита не трогаем
+    assert.equal(spotRow(s).last_at, '2026-12-06T09:02:00.000Z');
+    const c = s.service.spotCounts();
+    assert.deepEqual(c.channels, ['ig']);
+    assert.equal(c.last30d.byChannel[ch].scans, 1); assert.equal(c.last30d.byChannel[ch].registered, 1); assert.equal(c.last30d.byChannel.ig, undefined);
+  });
+}
+
+test('0.8.3 MC_SPOT_CHANNELS=ig,fb: визит из Messenger — A3 уходит в формате Facebook (без type) в канал визита, а не в канал последнего входящего', async () => {
+  const s = setup({ MC_SPOT_CHANNELS: 'ig,fb' }, '2026-12-06T09:00:00Z');
+  s.now.set('2026-12-06T09:54:00Z'); s.service.handleSpotScan(m({ channel: 'fb' }));
+  s.now.set('2026-12-06T09:55:00Z'); s.service.handleSpotClick(m({ channel: 'fb' }));
+  s.now.set('2026-12-06T10:00:00Z'); s.service.handleSpotRegistered(reg({ regAt: '2026-12-06T10:00:00Z', src: 'fb' }));
+  assert.equal(job(s, 'A3').status, 'scheduled');
+  s.now.set('2026-12-06T10:30:00Z'); await say(s, 'hi from instagram'); // mcmeta.channel → instagram
+  assert.equal(s.service.mcMeta(`mc:${ID}`).channel, 'instagram');
+  await at(s, '2026-12-06T14:00:00Z');
+  const a3 = s.MC.sends().find((b) => /AVA Spot/.test(b.data.content.messages[0].text));
+  assert.ok(a3, 'A3 ушёл'); assert.equal(a3.data.content.type, undefined, 'Messenger — без type');
+});
+
+test('0.8.3 src из Spot подтверждает канал: скан ig, форма src=tt → канал tt, A3/A4 skip; канал сменился после планирования — skip при отправке', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m()); assert.equal(spotRow(s).channel, 'ig');
+  s.now.set('2026-12-06T09:05:00Z'); s.service.handleSpotRegistered(reg({ regAt: '2026-12-06T09:05:00Z', src: 'tt' }));
+  assert.equal(spotRow(s).channel, 'tt'); assert.match(job(s, 'A3').reason, /^skip: channel tt/);
+  // src мусор — канал не меняется
+  const u = setup({}, '2026-12-06T09:00:00Z');
+  u.service.handleSpotScan(m()); u.now.set('2026-12-06T09:05:00Z'); u.service.handleSpotRegistered(reg({ regAt: '2026-12-06T09:05:00Z', src: 'sign' }));
+  assert.equal(spotRow(u).channel, 'ig'); assert.equal(job(u, 'A3').status, 'scheduled');
+  // A3 запланирован для ig, потом канал визита стал fb (напр. src из mc-status) → при отправке пропуск
+  u.store.q.spotSetCh.run('fb', '2026-12-06T10:00:00.000Z', ID);
+  await at(u, job(u, 'A3').send_at);
+  assert.equal(job(u, 'A3').status, 'skipped'); assert.match(job(u, 'A3').reason, /^skip: channel fb/); assert.equal(u.MC.sends().length, 0);
+});
+
+test('0.8.3 записи до миграции (channel NULL) считаются ig; /health: mcSpot.channels и last30d.byChannel', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m());
+  s.store.db.prepare('UPDATE mc_spot SET channel=NULL WHERE mc=?').run(ID);
+  s.now.set('2026-12-06T09:05:00Z'); s.service.handleSpotRegistered(reg({ regAt: '2026-12-06T09:05:00Z' }));
+  assert.equal(job(s, 'A3').status, 'scheduled');
+  s.service.handleSpotScan({ ...m({ channel: 'tt' }), id: '111', key: 'mc:111' });
+  const app = createApp({ cfg: s.cfg, service: s.service, store: s.store, provider: fakeProvider().api });
+  const srv = await new Promise((r) => { const x = app.listen(0, '127.0.0.1', () => r(x)); });
+  const h = await (await fetch(`http://127.0.0.1:${srv.address().port}/health`)).json();
+  srv.close();
+  assert.deepEqual(h.mcSpot.channels, ['ig']);
+  assert.equal(h.mcSpot.last30d.byChannel.ig.scans, 1); assert.equal(h.mcSpot.last30d.byChannel.tt.scans, 1);
+  assert.equal(h.mcSpot.last30d.scans, 2, 'общие счётчики — как раньше');
+});
+
+test('0.8.3 HTTP: /mc/spot/scan и /mc/spot/click принимают { id, channel: fb|tt }; без channel — ig', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  const app = createApp({ cfg: s.cfg, service: s.service, store: s.store, provider: fakeProvider().api });
+  const srv = await new Promise((r) => { const x = app.listen(0, '127.0.0.1', () => r(x)); });
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const post = (p, body) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AVA-Key': 'mc-sec' }, body: JSON.stringify(body) });
+  assert.equal((await post('/mc/spot/scan', { id: '201', channel: 'fb' })).status, 200);
+  assert.equal((await post('/mc/spot/scan', { id: '202', channel: 'tt' })).status, 200);
+  assert.equal((await post('/mc/spot/scan', { id: '203' })).status, 200);
+  assert.equal((await post('/mc/spot/click', { id: '202', channel: 'tt' })).status, 200);
+  srv.close();
+  assert.equal(s.store.q.spotGet.get('201').channel, 'fb'); assert.equal(s.store.q.spotGet.get('202').channel, 'tt'); assert.equal(s.store.q.spotGet.get('203').channel, 'ig');
+  assert.ok(s.store.q.spotGet.get('202').click_at);
+});

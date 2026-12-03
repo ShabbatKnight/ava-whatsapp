@@ -221,7 +221,7 @@ test('сторис: email в ответ с вопросом — начислен
 
 test('сторис гостя Spot без настроенного Spot (SPOT_URL пуст) → спасибо + Telegram «award manually», почту не спрашиваем', async () => {
   const s = setup();
-  s.store.q.spotScan.run({ mc: '987654321', at: '2026-12-03T12:00:00.000Z' });
+  s.store.q.spotScan.run({ mc: '987654321', at: '2026-12-03T12:00:00.000Z', ch: 'ig' });
   await s.service.handleMcStory(p({ first_name: 'Аня' }));
   assert.match(s.M.texts()[0], /^Спасибо, что отметили AVA в сторис! 🤍\nAVA$/);
   assert.match(s.N.tg[0], /Spot story coins NOT awarded — award manually/);

@@ -95,6 +95,10 @@ function loadConfig(env = process.env) {
         // A2r «вы зарегистрированы» (0.8.1): мгновенный ответ со ссылкой на галерею после формы Spot. Свой переключатель,
         // независимый от MC_SPOT: off (по умолчанию) | dry | on. Работает только при MC_SPOT=dry|on (при off вход /registered ничего не делает).
         confirm: (() => { const v = String(env.MC_SPOT_CONFIRM || 'off').toLowerCase(); return ['off', 'dry', 'on'].includes(v) ? v : 'off'; })(),
+        // 0.8.3 (решение Влада 3.12): воронка приходит и из Messenger (fb), и из TikTok (tt) — те же /mc/spot/scan|click с полем channel.
+        // Серверные сообщения воронки (A1i, A2r, A3, A4/A4g) — только каналам из списка; остальным — пропуск «skip: channel fb/tt»
+        // (другие окна и правила платформ, тексты под Instagram). По умолчанию только 'ig'. Пример: MC_SPOT_CHANNELS=ig,fb
+        channels: (() => { const l = String(env.MC_SPOT_CHANNELS ?? 'ig').toLowerCase().split(/[\s,;]+/).filter((c) => ['ig', 'fb', 'tt'].includes(c)); return [...new Set(l)]; })(),
         confirmStaleMin: Number(env.MC_SPOT_CONFIRM_STALE_MIN || 30), // A2r не отправлен за N мин (рестарт, пауза) — уже не «мгновенный», пропуск
         url: String(env.SPOT_URL || '').replace(/\/$/, ''),
         // 0.8.2: человек сам написал (директ / WhatsApp) → POST ${SPOT_URL}/api/spot/lead (Spot ставит метку Wix «Ads: Lead»).

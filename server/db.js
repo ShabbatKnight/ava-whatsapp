@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS mc_spot (
   last_click_at TEXT, -- последнее нажатие кнопки в этом визите (повторное нажатие сдвигает A3)
   last_opt INTEGER, last_marketing INTEGER, -- согласия последней регистрации (вторая почта пары) — только для оценки её писем
   last_reg_at TEXT, -- последняя регистрация того же события (повтор формы / пара): d0 = last_reg_at + 5 мин
+  channel TEXT, -- 0.8.3: канал ManyChat текущего визита: ig | fb | tt (NULL = ig, записи до 0.8.3)
   updated_at TEXT NOT NULL
 );
 -- серверные сообщения воронок A (A1n, A2n, A3, A4) и B (B3). key UNIQUE (spot:<mc>:<step> / follow:<mc>:B3) — раз на гостя;
@@ -97,7 +98,8 @@ CREATE INDEX IF NOT EXISTS mc_jobs_mc ON mc_jobs(mc);
 -- status: pending | sending | matched | unmatched | rejected (4xx, без повторов) | failed (повторы кончились)
 CREATE TABLE IF NOT EXISTS lead_reports (
   id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE NOT NULL, channel TEXT NOT NULL, who TEXT NOT NULL, body TEXT NOT NULL,
-  status TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  status TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  source TEXT -- 0.8.3: реальный канал ig | fb | tt | wa (channel для Spot у ManyChat всегда 'ig')
 );
 CREATE INDEX IF NOT EXISTS lead_reports_due ON lead_reports(status, next_at);
 CREATE TABLE IF NOT EXISTS links (
@@ -108,7 +110,9 @@ CREATE TABLE IF NOT EXISTS links (
 
   // миграция: колонка name_conflict (базы, созданные ранними сборками 0.8.0)
   const spotCols = db.prepare('PRAGMA table_info(mc_spot)').all().map((c) => c.name);
-  for (const [c, def] of [['name_conflict', 'INTEGER DEFAULT 0'], ['gift_deadline', 'TEXT'], ['marketing', 'INTEGER DEFAULT 1'], ['offer_url', 'TEXT'], ['no_deadline', 'INTEGER DEFAULT 0'], ['prev_reg_at', 'TEXT'], ['prev_event_id', 'TEXT'], ['prev_closes_at', 'TEXT'], ['prev_marketing', 'INTEGER'], ['prev_opt', 'INTEGER'], ['last_reg_at', 'TEXT'], ['last_click_at', 'TEXT'], ['last_opt', 'INTEGER'], ['last_marketing', 'INTEGER']]) if (!spotCols.includes(c)) db.exec(`ALTER TABLE mc_spot ADD COLUMN ${c} ${def}`);
+  for (const [c, def] of [['name_conflict', 'INTEGER DEFAULT 0'], ['gift_deadline', 'TEXT'], ['marketing', 'INTEGER DEFAULT 1'], ['offer_url', 'TEXT'], ['no_deadline', 'INTEGER DEFAULT 0'], ['prev_reg_at', 'TEXT'], ['prev_event_id', 'TEXT'], ['prev_closes_at', 'TEXT'], ['prev_marketing', 'INTEGER'], ['prev_opt', 'INTEGER'], ['last_reg_at', 'TEXT'], ['last_click_at', 'TEXT'], ['last_opt', 'INTEGER'], ['last_marketing', 'INTEGER'], ['channel', 'TEXT']]) if (!spotCols.includes(c)) db.exec(`ALTER TABLE mc_spot ADD COLUMN ${c} ${def}`);
+  const leadCols = db.prepare('PRAGMA table_info(lead_reports)').all().map((c) => c.name);
+  if (!leadCols.includes('source')) db.exec('ALTER TABLE lead_reports ADD COLUMN source TEXT');
 
   const q = {
     insertSend: db.prepare(`INSERT OR IGNORE INTO sends (key,kind,ref,phone,lang,template,params,button,meta,status,send_at,created_at,updated_at)
@@ -181,10 +185,13 @@ CREATE TABLE IF NOT EXISTS links (
     ruleRevoke: db.prepare("UPDATE learned_rules SET status='revoked', revoked_at=? WHERE id=? AND status='active'"),
     ruleByDraft: db.prepare('SELECT * FROM learned_rules WHERE draft_id=?'),
     spotGet: db.prepare('SELECT * FROM mc_spot WHERE mc=?'),
-    spotScan: db.prepare(`INSERT INTO mc_spot (mc,scan_at,last_at,updated_at) VALUES (@mc,@at,@at,@at)
-      ON CONFLICT(mc) DO UPDATE SET scan_at=@at, click_at=NULL, last_click_at=NULL, last_at=@at, updated_at=@at`),
-    spotClick: db.prepare(`INSERT INTO mc_spot (mc,click_at,last_click_at,last_at,updated_at) VALUES (@mc,@at,@at,@at,@at)
-      ON CONFLICT(mc) DO UPDATE SET click_at=COALESCE(click_at,@at), last_click_at=@at, last_at=@at, updated_at=@at`),
+    // channel (0.8.3): канал визита — скан и нажатие приходят из автоматизации своего канала (ig | fb | tt)
+    spotScan: db.prepare(`INSERT INTO mc_spot (mc,scan_at,last_at,channel,updated_at) VALUES (@mc,@at,@at,@ch,@at)
+      ON CONFLICT(mc) DO UPDATE SET scan_at=@at, click_at=NULL, last_click_at=NULL, last_at=@at, channel=@ch, updated_at=@at`),
+    spotClick: db.prepare(`INSERT INTO mc_spot (mc,click_at,last_click_at,last_at,channel,updated_at) VALUES (@mc,@at,@at,@at,@ch,@at)
+      ON CONFLICT(mc) DO UPDATE SET click_at=COALESCE(click_at,@at), last_click_at=@at, last_at=@at, channel=@ch, updated_at=@at`),
+    // src из Spot (/mc/spot/registered, mc-status) — подтверждение канала
+    spotSetCh: db.prepare('UPDATE mc_spot SET channel=?, updated_at=? WHERE mc=?'),
     spotLast: db.prepare('UPDATE mc_spot SET last_at=?, updated_at=? WHERE mc=?'),
     // STOP навсегда — и до первого скана (строка создаётся)
     spotStopAny: db.prepare(`INSERT INTO mc_spot (mc,stopped_at,stop_reason,updated_at) VALUES (?,?,?,?)
@@ -224,6 +231,8 @@ CREATE TABLE IF NOT EXISTS links (
     spotReplied: db.prepare('UPDATE mc_spot SET replied_a4_at=?, updated_at=? WHERE mc=? AND replied_a4_at IS NULL'),
     spotCounts: db.prepare(`SELECT COUNT(scan_at) scans, COUNT(click_at) clicks, COUNT(reg_at) registered, COUNT(replied_a4_at) repliedA4,
       COUNT(stopped_at) stopped FROM mc_spot WHERE updated_at>=?`),
+    spotCountsByCh: db.prepare(`SELECT COALESCE(channel,'ig') ch, COUNT(scan_at) scans, COUNT(click_at) clicks, COUNT(reg_at) registered, COUNT(replied_a4_at) repliedA4,
+      COUNT(stopped_at) stopped FROM mc_spot WHERE updated_at>=? GROUP BY COALESCE(channel,'ig')`),
     jobAdd: db.prepare(`INSERT OR IGNORE INTO mc_jobs (key,mc,step,status,send_at,desired_at,reason,meta,created_at,updated_at)
       VALUES (@key,@mc,@step,@status,@send_at,@desired_at,@reason,@meta,@now,@now)`),
     jobGet: db.prepare('SELECT * FROM mc_jobs WHERE key=?'),
@@ -242,15 +251,15 @@ CREATE TABLE IF NOT EXISTS links (
     jobLastDm: db.prepare("SELECT MAX(sent_at) at FROM mc_jobs WHERE mc=? AND step IN ('A1i','A3','A4') AND status='sent'"),
     jobCounts: db.prepare('SELECT step, status, COUNT(*) n FROM mc_jobs WHERE created_at>=? GROUP BY step, status'),
     jobsStuck: db.prepare("SELECT * FROM mc_jobs WHERE status='sending' AND updated_at<?"),
-    leadAdd: db.prepare(`INSERT OR IGNORE INTO lead_reports (key,channel,who,body,status,next_at,created_at,updated_at)
-      VALUES (@key,@channel,@who,@body,'pending',@now,@now,@now)`),
+    leadAdd: db.prepare(`INSERT OR IGNORE INTO lead_reports (key,channel,source,who,body,status,next_at,created_at,updated_at)
+      VALUES (@key,@channel,@source,@who,@body,'pending',@now,@now,@now)`),
     leadGet: db.prepare('SELECT * FROM lead_reports WHERE key=?'),
     leadClaim: db.prepare("UPDATE lead_reports SET status='sending', tries=tries+1, updated_at=? WHERE id=? AND status='pending'"),
     leadDone: db.prepare('UPDATE lead_reports SET status=?, error=?, next_at=NULL, updated_at=? WHERE id=?'),
     leadRetry: db.prepare("UPDATE lead_reports SET status='pending', error=?, next_at=?, updated_at=? WHERE id=?"),
     leadDue: db.prepare("SELECT * FROM lead_reports WHERE status='pending' AND next_at<=? ORDER BY id LIMIT 50"),
     leadStuck: db.prepare("SELECT * FROM lead_reports WHERE status='sending' AND updated_at<?"),
-    leadCounts: db.prepare('SELECT channel, status, COUNT(*) n FROM lead_reports WHERE created_at>=? GROUP BY channel, status'),
+    leadCounts: db.prepare('SELECT channel, source, status, COUNT(*) n FROM lead_reports WHERE created_at>=? GROUP BY channel, source, status'),
     linkAdd: db.prepare('INSERT OR IGNORE INTO links (code,booking_id,lang,created_at) VALUES (?,?,?,?)'),
     linkGet: db.prepare('SELECT * FROM links WHERE code=?'),
     linkClick: db.prepare('UPDATE links SET clicks=clicks+1, last_click_at=?, last_target=? WHERE code=?'),

@@ -50,7 +50,7 @@ test('lead: директ — POST /api/spot/lead с Bearer и { mc, channel: ig,
   assert.equal(s.L.calls.length, 1);
   const c = s.L.calls[0];
   assert.equal(c.url, 'https://spot.test/api/spot/lead'); assert.equal(c.headers.Authorization, 'Bearer int-tok');
-  assert.deepEqual(c.body, { channel: 'ig', mc: ID, at: '2026-12-06T09:00:00.000Z' });
+  assert.deepEqual(c.body, { channel: 'ig', source: 'ig', mc: ID, at: '2026-12-06T09:00:00.000Z' });
   assert.equal(rows(s)[0].status, 'matched'); assert.equal(rows(s)[0].key, `lead:ig:${ID}:2026-12-06`);
   s.now.set('2026-12-06T15:00:00Z'); await mcSay(s, 'и ещё вопрос');
   s.now.set('2026-12-06T21:30:00Z'); await mcSay(s, 'спасибо'); // 23:30 по Израилю — ещё тот же день
@@ -59,7 +59,7 @@ test('lead: директ — POST /api/spot/lead с Bearer и { mc, channel: ig,
   s.store.q.kvSet.run(`mcemail:mc:${ID}`, 'Dana@Example.com');
   await mcSay(s, 'доброе утро');
   assert.equal(s.L.calls.length, 2);
-  assert.deepEqual(s.L.calls[1].body, { channel: 'ig', mc: ID, at: '2026-12-06T22:30:00.000Z', email: 'dana@example.com' });
+  assert.deepEqual(s.L.calls[1].body, { channel: 'ig', source: 'ig', mc: ID, at: '2026-12-06T22:30:00.000Z', email: 'dana@example.com' });
 });
 
 test('lead: директ — STOP, пустой текст (нажатие без текста) и повтор того же текста — не сообщаем', async () => {
@@ -161,4 +161,18 @@ test('lead: SPOT_URL или WA_INTERNAL_TOKEN не задан — не сооб�
   await mcSay(s, 'вопрос'); await waSay(s, 'שלום');
   assert.equal(s.L.calls.length, 0); assert.equal(rows(s).length, 0);
   assert.equal(s.service.leadCounts().configured, false);
+});
+
+test('0.8.3 lead: Messenger / TikTok — channel для Spot остаётся ig, реальный канал в source; /health leadReport.bySource', async () => {
+  const s = mk();
+  await mcSay(s, 'hello from messenger', { channel: 'facebook' });
+  assert.deepEqual(s.L.calls[0].body, { channel: 'ig', source: 'fb', mc: ID, at: '2026-12-06T09:00:00.000Z' });
+  const t = mk();
+  await mcSay(t, 'hi from tiktok', { channel: 'tt' });
+  assert.equal(t.L.calls[0].body.channel, 'ig'); assert.equal(t.L.calls[0].body.source, 'tt');
+  assert.equal(rows(t)[0].source, 'tt'); assert.equal(rows(t)[0].key, `lead:ig:${ID}:2026-12-06`, 'ключ — по человеку, не по каналу');
+  await waSay(t, 'שלום מוואטסאפ');
+  const c = t.service.leadCounts();
+  assert.deepEqual(c.bySource, { tt: { matched: 1 }, wa: { matched: 1 } });
+  assert.deepEqual(c.last30d, { ig: { matched: 1 }, wa: { matched: 1 } }, 'прежняя разбивка по channel не изменилась');
 });
