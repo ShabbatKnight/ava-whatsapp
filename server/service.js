@@ -392,11 +392,12 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
 
   // карточка ManyChat: текст + URL-кнопки (воронка Spot, B3). Окно 24 ч — как у sendMc. В историю — как исходящее,
   // чтобы ИИ видел контекст, когда человек ответит («כן» на A4).
-  async function sendMcCard(key, text, buttons, why, source = 'spot') {
+  // channel — явный канал (воронка Spot шлёт в канал визита, а не в канал последнего входящего); по умолчанию — из mcmeta
+  async function sendMcCard(key, text, buttons, why, source = 'spot', channel = null) {
     if (!windowOpen(key)) { const e = new Error('24-часовое окно закрыто: в Instagram/Messenger бот писать не может'); e.windowClosed = true; throw e; }
     if (!manychat || !manychat.configured()) throw new Error('MC_API_TOKEN не задан');
     const meta = mcMeta(key);
-    const ch = meta.channel || 'instagram';
+    const ch = channel || meta.channel || 'instagram';
     const r = buttons && buttons.length ? await manychat.sendCard(mcId(key), ch, text, buttons) : await manychat.sendText(mcId(key), ch, text);
     q.chatUpsert.run({ phone: key, inb: null, echo: null, out: iso() });
     q.msgAdd.run(key, iso(), 'out', source, `${text}${buttons && buttons.length ? `\n${buttons.map((b) => `[${b.caption}]`).join(' ')}` : ''}`);
@@ -411,7 +412,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   // воронка A «гость Spot через Instagram» + B3 — server/mcSpot.js
   const spotStatusApi = spotApi || createSpotApi({ url: (MC.spot || {}).url, token: cfg.INTERNAL_TOKEN });
   const spot = createMcSpot({ cfg, q, now, log, notifier, spotApi: spotStatusApi,
-    send: (key, text, buttons, why) => sendMcCard(key, text, buttons, why, 'spot'),
+    send: (key, text, buttons, why, channel) => sendMcCard(key, text, buttons, why, 'spot', channel),
     humanActive: (key) => humanActive(key), isStop, mcMeta });
 
   // «человек сам написал» → Spot метит гостя «Ads: Lead» (0.8.2, SPOT_LEAD_REPORT) — server/leadReport.js
@@ -477,9 +478,10 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     }
     q.msgAdd.run(key, iso(), 'in', null, m.text);
     // сообщение человека (не пустое, не STOP) → Spot (метка «Ads: Lead»); фоном, раз в сутки
-    const leadRes = m.text && !isStop(m.text) ? reportLead({ channel: 'ig', mc: m.id, email: (q.kvGet.get(`mcemail:${key}`) || {}).v || null, at: iso() }) : null;
+    // channel для Spot — 'ig' для всех каналов ManyChat (контракт Spot: 'ig'|'wa'), реальный канал — в source ('ig'|'fb'|'tt')
+    const leadRes = m.text && !isStop(m.text) ? reportLead({ channel: 'ig', source: m.ch || 'ig', mc: m.id, email: (q.kvGet.get(`mcemail:${key}`) || {}).v || null, at: iso() }) : null;
     let spotRes = null;
-    try { spotRes = spot.onInbound(key, m.text); } catch (e) { log('error', `Spot: ${e.message}`, ctx); }
+    try { spotRes = spot.onInbound(key, m.text, m.ch || 'ig'); } catch (e) { log('error', `Spot: ${e.message}`, ctx); }
     if (spotRes && spotRes.done) spotRes.done.catch(() => {});
     // ответ на предложение времени (A4 / A3+) — только черновик Владу, даже при MC_AI=auto
     const bonus = coins.onInbound(key, m.text, meta); // email для бонуса за сторис
@@ -597,7 +599,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   function buildMcContext(key) {
     const tz = cfg.TIMEZONE;
     const m = mcMeta(key);
-    const label = m.channel === 'facebook' ? 'Facebook Messenger' : 'Instagram Direct';
+    const label = m.channel === 'facebook' ? 'Facebook Messenger' : m.channel === 'tiktok' ? 'TikTok Direct Messages' : 'Instagram Direct';
     const who = [m.firstName && `имя ${m.firstName}${m.lastName ? ` ${m.lastName}` : ''}`, m.igUsername && `Instagram @${m.igUsername}`, m.language && `язык профиля ${m.language} (только подсказка — отвечай на языке сообщений клиента)`].filter(Boolean).join(', ');
     const lines = [`Сейчас: ${T.dayDate(iso(), 'ru', tz)} ${T.timeHM(iso(), tz)} (Израиль).`, mcRules(label, who)];
     return { text: lines.join('\n'), name: m.firstName || (m.igUsername ? `@${m.igUsername}` : '') };
@@ -606,8 +608,8 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   function chatInfo(key) {
     if (!isMcKey(key)) return { channel: 'whatsapp', label: 'WhatsApp', display: key, chatUrl: `https://wa.me/${String(key).replace(/\D/g, '')}` };
     const m = mcMeta(key);
-    const ch = m.channel === 'facebook' ? 'facebook' : 'instagram';
-    const chatUrl = m.liveChatUrl || (ch === 'instagram' ? (m.igUsername ? `https://ig.me/m/${encodeURIComponent(m.igUsername)}` : 'https://www.instagram.com/direct/inbox/') : 'https://business.facebook.com/latest/inbox/');
+    const ch = ['facebook', 'tiktok'].includes(m.channel) ? m.channel : 'instagram';
+    const chatUrl = m.liveChatUrl || (ch === 'instagram' ? (m.igUsername ? `https://ig.me/m/${encodeURIComponent(m.igUsername)}` : 'https://www.instagram.com/direct/inbox/') : ch === 'tiktok' ? 'https://app.manychat.com/' : 'https://business.facebook.com/latest/inbox/');
     return { channel: ch, label: CHANNEL_LABEL[ch], display: m.igUsername ? `@${m.igUsername}` : key, chatUrl };
   }
 

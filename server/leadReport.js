@@ -1,7 +1,9 @@
 // «Человек сам нам написал» → ava-spot-server (решение Влада 3.12.2026): гостей Spot, написавших в директ или в WhatsApp,
 // Spot метит в Wix «Ads: Lead» (аудитория для рекламы). ava-whatsapp только сообщает — метку ставит Spot.
 //   POST ${SPOT_URL}/api/spot/lead, Authorization: Bearer WA_INTERNAL_TOKEN,
-//   тело { mc?, email?, phone?, channel: 'ig'|'wa', at } → 200 { ok, matched }.
+//   тело { mc?, email?, phone?, channel: 'ig'|'wa', source?: 'ig'|'fb'|'tt', at } → 200 { ok, matched }.
+//   0.8.3: ManyChat-каналы (Instagram, Messenger, TikTok) — один контакт mc, поэтому channel для Spot всегда 'ig' (контракт Spot
+//   принимает только 'ig'|'wa' — не меняем), реальный канал — в поле source. Научить Spot различать fb/tt — отдельная задача.
 // Когда: входящее сообщение человека (директ через ManyChat /mc/inbound, WhatsApp через вебхук провайдера);
 //   не STOP / стоп-слово, не кнопка / постбэк, не правка / удаление, не повтор того же текста.
 // Один вызов на человека в сутки (день по Израилю): ключ lead:<channel>:<mc|phone>:<YYYY-MM-DD> в lead_reports.
@@ -23,7 +25,7 @@ function createLeadReporter({ cfg, q, now, log, fetchImpl = (...a) => fetch(...a
   const configured = () => Boolean(url && token);
   const ctx = (who) => ({ kind: 'lead', phone: who });
 
-  // p: { channel: 'ig'|'wa', mc?, phone?, email?, at? } → { queued, done } | { skipped }
+  // p: { channel: 'ig'|'wa', source?: 'ig'|'fb'|'tt' (только для ig), mc?, phone?, email?, at? } → { queued, done } | { skipped }
   function report(p) {
     if (mode() !== 'on') return { skipped: 'SPOT_LEAD_REPORT=off' };
     if (!configured()) { log('warn', 'lead: SPOT_URL или WA_INTERNAL_TOKEN не задан — не сообщаем'); return { skipped: 'not configured' }; }
@@ -32,10 +34,11 @@ function createLeadReporter({ cfg, q, now, log, fetchImpl = (...a) => fetch(...a
     if (!who) return { skipped: 'no id' };
     const day = T.parts(new Date(now()), cfg.TIMEZONE || 'Asia/Jerusalem').ymd;
     const body = { channel, at: p.at && Number.isFinite(Date.parse(p.at)) ? new Date(Date.parse(p.at)).toISOString() : iso() };
-    if (channel === 'ig') body.mc = String(p.mc); else body.phone = p.phone;
+    const source = channel === 'ig' ? (['ig', 'fb', 'tt'].includes(p.source) ? p.source : 'ig') : 'wa';
+    if (channel === 'ig') { body.mc = String(p.mc); body.source = source; } else body.phone = p.phone;
     if (p.email) body.email = String(p.email).trim().toLowerCase();
     const key = `lead:${channel}:${who.replace(/^mc:/, '')}:${day}`;
-    const ins = q.leadAdd.run({ key, channel, who, body: JSON.stringify(body), now: iso() });
+    const ins = q.leadAdd.run({ key, channel, source, who, body: JSON.stringify(body), now: iso() });
     if (!ins.changes) return { skipped: 'already reported today' };
     const row = q.leadGet.get(key);
     const done = Promise.resolve().then(() => send(row)).catch((e) => log('error', `lead: ${e.message}`, ctx(who)));
@@ -60,7 +63,7 @@ function createLeadReporter({ cfg, q, now, log, fetchImpl = (...a) => fetch(...a
     if (r.ok) {
       const matched = Boolean(r.json && r.json.matched);
       q.leadDone.run(matched ? 'matched' : 'unmatched', null, iso(), row.id);
-      log('info', `lead: Spot ${matched ? 'нашёл гостя — метка Ads: Lead' : 'гостя не нашёл'} (${row.channel})`, ctx(row.who));
+      log('info', `lead: Spot ${matched ? 'нашёл гостя — метка Ads: Lead' : 'гостя не нашёл'} (${row.channel}${row.source && row.source !== row.channel ? `/${row.source}` : ''})`, ctx(row.who));
       return matched ? 'matched' : 'unmatched';
     }
     const retryable = r.status == null || r.status >= 500 || r.status === 408 || r.status === 429;
@@ -96,8 +99,12 @@ function createLeadReporter({ cfg, q, now, log, fetchImpl = (...a) => fetch(...a
 
   function counts() {
     const out = {};
-    for (const r of q.leadCounts.all(iso(now() - 30 * 24 * 60 * MIN))) { out[r.channel] = out[r.channel] || {}; out[r.channel][r.status] = r.n; }
-    return { mode: mode(), configured: configured(), last30d: out };
+    const bySource = {}; // реальный канал: ig | fb | tt | wa (до 0.8.3 source не было — считаем по channel)
+    for (const r of q.leadCounts.all(iso(now() - 30 * 24 * 60 * MIN))) {
+      out[r.channel] = out[r.channel] || {}; out[r.channel][r.status] = (out[r.channel][r.status] || 0) + r.n;
+      const src = r.source || r.channel; bySource[src] = bySource[src] || {}; bySource[src][r.status] = (bySource[src][r.status] || 0) + r.n;
+    }
+    return { mode: mode(), configured: configured(), last30d: out, bySource };
   }
 
   return { report, processDue, counts, mode };

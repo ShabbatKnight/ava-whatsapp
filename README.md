@@ -216,7 +216,7 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 }
 ```
 
-`subscriber_id` — системное поле Contact Id; для Messenger — `"channel": "facebook"`. `live_chat_url` необязательно (кнопка «Open chat» в Telegram ведёт тогда в Live Chat ManyChat, иначе — `ig.me/m/<username>`). Необязательное `"bot_off": "{{bot_off}}"` — если завести в ManyChat поле-флажок `bot_off`, при `true` бот молчит в этом чате 12 ч.
+`subscriber_id` — системное поле Contact Id; для Messenger — `"channel": "facebook"`, для TikTok — `"channel": "tiktok"` (0.8.3; принимаются и `fb` / `tt`; нет поля — Instagram). `live_chat_url` необязательно (кнопка «Open chat» в Telegram ведёт тогда в Live Chat ManyChat, иначе — `ig.me/m/<username>`). Необязательное `"bot_off": "{{bot_off}}"` — если завести в ManyChat поле-флажок `bot_off`, при `true` бот молчит в этом чате 12 ч.
 
 **Хранение.** Контакт — ключ `mc:<subscriber_id>` в тех же таблицах (`inbox`, `messages`, `chats`, `drafts`), профиль (имя, @username, канал) — `kv` `mcmeta:mc:<id>`. С телефонами WhatsApp не пересекается; Wix по Instagram-контактам не читается (телефона нет), поэтому вопросы «моя запись / перенос / оплата» бот передаёт Владу.
 
@@ -371,7 +371,7 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 
 **Не сделано / решения.** Quick reply «כן 🙂» не делался (для Instagram ManyChat не поддерживает `dynamic_block_callback`). `claimed: null` → A3 со строкой подарка. DATE галереи = локальная дата `closesAt − 1 мин`; `{name}` — первое слово. Брони Wix сервис сам не ищет — только `booked` из mc-status.
 
-**Переменные.** `MC_SPOT`, `MC_SPOT_CONFIRM`, `SPOT_LEAD_REPORT`, `MC_SPOT_CONFIRM_STALE_MIN`, `SPOT_URL`, `MC_SPOT_INTRO_MIN`, `MC_SPOT_INTRO_URL`, `MC_SPOT_INTRO_FOR`, `MC_SPOT_GIFT_HOURS`, `MC_SPOT_A3_HOURS`, `MC_SPOT_A4_BEFORE_DEADLINE_MIN`, `MC_SPOT_A4_DEADLINE_MARGIN_MIN`, `MC_SPOT_HOURS`, `MC_SPOT_VISIT_HOURS`, `MC_SPOT_WINDOW_MARGIN_MIN`, `MC_SPOT_GAP_MIN`, `MC_SPOT_CHAIN_SHABBAT`, `MC_SPOT_CHAIN_BATCH_MIN`, `MC_SPOT_RECOVER_MIN`, `MC_SPOT_IG_DAYS`, `MC_SPOT_STATUS_RETRY_MIN`, `MC_SPOT_REPLIED_HOURS`, `MC_FOLLOW_PROMO` (IG25). `/health` → `mcSpot: { mode, confirm, statusApi, introUrl, introFor, last30d: { scans, clicks, registered, repliedA4, stopped, jobs } }`.
+**Переменные.** `MC_SPOT`, `MC_SPOT_CONFIRM`, `SPOT_LEAD_REPORT`, `MC_SPOT_CONFIRM_STALE_MIN`, `SPOT_URL`, `MC_SPOT_INTRO_MIN`, `MC_SPOT_INTRO_URL`, `MC_SPOT_INTRO_FOR`, `MC_SPOT_GIFT_HOURS`, `MC_SPOT_A3_HOURS`, `MC_SPOT_A4_BEFORE_DEADLINE_MIN`, `MC_SPOT_A4_DEADLINE_MARGIN_MIN`, `MC_SPOT_HOURS`, `MC_SPOT_VISIT_HOURS`, `MC_SPOT_WINDOW_MARGIN_MIN`, `MC_SPOT_GAP_MIN`, `MC_SPOT_CHAIN_SHABBAT`, `MC_SPOT_CHAIN_BATCH_MIN`, `MC_SPOT_RECOVER_MIN`, `MC_SPOT_IG_DAYS`, `MC_SPOT_STATUS_RETRY_MIN`, `MC_SPOT_REPLIED_HOURS`, `MC_FOLLOW_PROMO` (IG25). `MC_SPOT_CHANNELS` (0.8.3). `/health` → `mcSpot: { mode, confirm, channels, statusApi, introUrl, introFor, last30d: { scans, clicks, registered, repliedA4, stopped, jobs, byChannel: { ig|fb|tt: { scans, clicks, registered, repliedA4, stopped } } } }`.
 
 ## «Сам написал» → метка «Ads: Lead» в Spot (0.8.2)
 
@@ -380,7 +380,25 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 - **Вызов:** `POST ${SPOT_URL}/api/spot/lead`, `Authorization: Bearer WA_INTERNAL_TOKEN`, тело `{ channel: 'ig', mc, at, email? }` или `{ channel: 'wa', phone (E.164), at }`; `email` — если известен (почта, присланная в директ для сторис). Ответ `200 { ok, matched }`.
 - **Один вызов на человека в сутки** (день по Израилю, отдельно по каналу): ключ `lead:<ig|wa>:<mc|phone>:<YYYY-MM-DD>`. Фоном — ответ человеку не ждёт.
 - **Повторы:** сеть / таймаут 5 с / 5xx / 408 / 429 — раз в 5 мин, не дольше 2 ч (как очередь уведомлений Spot), затем `failed`. Прочие 4xx, в том числе 404 до деплоя эндпоинта в Spot, — в лог, без повторов (`rejected`).
-- **Переключатель** `SPOT_LEAD_REPORT=off|on` (по умолчанию off; при off ничего не пишется). Нужны `SPOT_URL` и `WA_INTERNAL_TOKEN`. `/health` → `leadReport: { mode, configured, last30d: { ig|wa: { matched, unmatched, rejected, failed, pending } } }`.
+- **Переключатель** `SPOT_LEAD_REPORT=off|on` (по умолчанию off; при off ничего не пишется). Нужны `SPOT_URL` и `WA_INTERNAL_TOKEN`. `/health` → `leadReport: { mode, configured, last30d: { ig|wa: { matched, unmatched, rejected, failed, pending } }, bySource: { ig|fb|tt|wa: {…} } }`.
+- **0.8.3 — Messenger и TikTok:** контракт Spot принимает только `channel: 'ig'|'wa'`, поэтому для всех каналов ManyChat уходит `channel: 'ig'` (контакт mc один), а реальный канал — в новом поле `source: 'ig'|'fb'|'tt'`. Spot это поле пока игнорирует — научить Spot различать fb/tt — отдельная задача. Ключ «раз в сутки» — по человеку (`lead:ig:<mc>:<день>`), не по каналу.
+
+## Messenger и TikTok в воронке Spot (0.8.3)
+
+Решение Влада 3.12: та же воронка Spot приходит ещё из Facebook Messenger и TikTok (один аккаунт ManyChat, один контакт на человека, каналы разные). Автоматизации ManyChat для FB/TT вызывают те же входы с полем `channel`:
+
+| Вход | Instagram (как было) | Messenger | TikTok |
+|---|---|---|---|
+| `POST /mc/spot/scan` | `{"id": "{{contact_id}}"}` | `{"id": "{{contact_id}}", "channel": "fb"}` | `{"id": "{{contact_id}}", "channel": "tt"}` |
+| `POST /mc/spot/click` | `{"id": "{{contact_id}}"}` | `{"id": "{{contact_id}}", "channel": "fb"}` | `{"id": "{{contact_id}}", "channel": "tt"}` |
+| `POST /mc/inbound` (Default Reply) | тело из раздела «ManyChat», `"channel": "instagram"` | то же, `"channel": "facebook"`, без `ig_username` | то же, `"channel": "tiktok"`, без `ig_username` |
+
+Заголовок везде `X-AVA-Key` = `MC_SECRET`. Кнопка A2 на форму Spot: `…/s/ICSV2HTT?mc={{contact_id}}&src=fb` (или `src=tt`) `&n={{first_name}}`.
+
+- **Канал визита** хранится в `mc_spot.channel` (`ig|fb|tt`, старые записи — `ig`): скан и нажатие ставят свой канал; `src` в `/mc/spot/registered` (и в `mc-status`), если Spot его пришлёт (`ig|fb|tt`), — подтверждение канала. Сообщение человека из другого канала окно визита не продлевает (окно у каждого канала своё); STOP — из любого канала.
+- **Серверные сообщения воронки (A1i, A2r, A3, A4/A4g) — только каналам из `MC_SPOT_CHANNELS`** (по умолчанию `ig`). Визиту из fb/tt задания пишутся как `skipped` с причиной `skip: channel fb|tt (MC_SPOT_CHANNELS=ig)`, в ManyChat ничего не уходит; канал сменился после планирования — пропуск при отправке. Причина: другие окна и правила платформ (Messenger — 24 ч, вне окна только теги; TikTok — 48 ч и до 10 сообщений подряд, только ответы) и тексты под Instagram. Точка расширения — `funnelChannelAllowed()` в `server/mcSpot.js`. Скан Messenger/TikTok по-прежнему подавляет приветствие B1 на 7 дней (человек один).
+- **Отправка в канал визита**, а не в канал последнего входящего: `sendMcCard(…, channel)`. Формат `sendContent` по каналу — `contentFor()` в `server/manychat.js`: Instagram `content.type = "instagram"`; Messenger — без `type` (формат Facebook по умолчанию); TikTok — `"tiktok"` **не описан в документации ManyChat, не проверен** — проверить тестовым вызовом до включения.
+- **ИИ-ответы** (`MC_AI`) на сообщения из TikTok теперь идут с `type: "tiktok"` (раньше TikTok-тело без `channel` распознавалось бы как Instagram). Если ManyChat такой тип не примет — ошибка в журнале / `ai_error`, клиенту ничего.
 
 ## Смена провайдера
 

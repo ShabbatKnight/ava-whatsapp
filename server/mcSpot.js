@@ -5,8 +5,10 @@
 //                                                        A3 (подарок 24 ч) и A4 (напоминание о дедлайне) по правилам времени;
 //  • /mc/inbound — T_last, перенос A3/A4, STOP; передача Владу — отмена A3/A4.
 // Отправка — ManyChat sendContent v2 (текст + URL-кнопки), только внутри 24-часового окна Instagram.
+// 0.8.3: та же воронка из Messenger (fb) и TikTok (tt) — канал визита в mc_spot.channel (скан / нажатие / src из Spot);
+// серверные сообщения — только каналам из MC_SPOT_CHANNELS (по умолчанию ig), остальным — «skip: channel fb/tt».
 const T = require('./time');
-const { mcKey, mcId } = require('./manychat');
+const { mcKey, mcId, shortChannel, CH_LONG } = require('./manychat');
 const { esc } = require('./notify');
 
 const MIN = 60e3; const HOUR = 60 * MIN; const DAY = 24 * HOUR;
@@ -170,6 +172,11 @@ function withParam(url, k, v) {
   try { const u = new URL(url); u.searchParams.set(k, v); return u.toString(); } catch { return null; }
 }
 const validMc = (v) => /^\d{1,20}$/.test(String(v == null ? '' : v));
+// Точка расширения (0.8.3): канал разрешён для серверных сообщений воронки? channels — MC_SPOT_CHANNELS (['ig'] по умолчанию).
+// Включать fb/tt — только после своих текстов и проверки окна / формата sendContent канала (см. manychat.contentFor).
+const funnelChannelAllowed = (channels, ch) => (channels || ['ig']).includes(ch || 'ig');
+// src из Spot: 'ig' | 'fb' | 'tt', иначе null (не подтверждает канал)
+const parseSrc = (v) => (['ig', 'fb', 'tt'].includes(String(v || '').trim().toLowerCase()) ? String(v).trim().toLowerCase() : null);
 
 // ---------- запрос статуса гостя у ava-spot-server ----------
 // GET ${SPOT_URL}/api/spot/mc-status?mc= (Bearer WA_INTERNAL_TOKEN) →
@@ -188,7 +195,7 @@ function createSpotApi({ url, token, timeoutMs = 5000 }, fetchImpl = (...a) => f
       return { registered: Boolean(j.registered), eventId: j.eventId || null, claimed: tri(j.claimed), unsub: Boolean(j.unsub), closesAt: j.closesAt || null,
         booked: tri(j.booked), emailOptOut: tri(j.emailOptOut), marketing: tri(j.marketing), // null — поля нет (старый Spot): решает сохранённое
         giftDeadline: Object.prototype.hasOwnProperty.call(j, 'giftDeadline') ? (j.giftDeadline || null) : undefined, // null — дедлайна нет; undefined — поля нет
-        offerUrl: j.offerUrl || null,
+        offerUrl: j.offerUrl || null, src: parseSrc(j.src),
         // для восстановления, если /mc/spot/registered не дошёл
         name: j.name || null, lang: j.lang || null, galleryUrl: j.galleryUrl || null, giftUrl: j.giftUrl || null, regAt: j.regAt || null };
     } catch (e) {
@@ -266,6 +273,10 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   const noMarketing = (row) => row.marketing === 0; // marketing=false: в директе подарка нет (как в d0)
   const sentSt = () => (mode() === 'dry' ? ['sent', 'dry'] : ['sent']);
   const confirmMode = () => S.confirm || 'off'; // A2r: свой переключатель MC_SPOT_CONFIRM (действует только при MC_SPOT=dry|on)
+  // канал визита: ig | fb | tt (записи до 0.8.3 — ig); сообщения воронки — только разрешённым каналам (MC_SPOT_CHANNELS)
+  const chOf = (row) => (row && row.channel) || 'ig';
+  const channelAllowed = (row) => funnelChannelAllowed(S.channels, chOf(row));
+  const chSkip = (row) => (channelAllowed(row) ? null : `skip: channel ${chOf(row)} (MC_SPOT_CHANNELS=${(S.channels || []).join(',') || 'none'})`);
 
   // Ключи «раз на гостя»: A1i и REC — на визит (день скана по Израилю), A3/A4 — на событие Spot.
   const BY_VISIT = new Set(['A1i', 'REC']); // REC — проверка регистрации через mc-status (без сообщения)
@@ -389,8 +400,9 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   function planA1i(row, { onlyNew = true } = {}) {
     if (!S.introUrl) { log('info', 'A1i: MC_SPOT_INTRO_URL не задан — знакомство не планируем', ctx(row.mc)); return null; }
     const key = keyFor(row, 'A1i');
-    const ex = q.jobGet.get(key);
     const desired = Date.parse(row.scan_at) + S.introMin * MIN;
+    if (chSkip(row)) return plan(key, row.mc, 'A1i', desired, { skip: chSkip(row) }, { onlyNew });
+    const ex = q.jobGet.get(key);
     const r = pickSlot(allowed(row, 'A1i', { exceptId: ex && ex.id }), desired, 'forward');
     return plan(key, row.mc, 'A1i', desired, r || { skip: NO_SLOT }, { onlyNew });
   }
@@ -401,6 +413,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     const key = keyFor(row, 'A3');
     const reg = Date.parse(row.reg_at);
     const desired = reg + S.a3Hours * HOUR;
+    if (chSkip(row)) return plan(key, row.mc, 'A3', desired, { skip: chSkip(row) }, { onlyNew });
     if (!row.last_at) return plan(key, row.mc, 'A3', desired, { skip: 'no known chat activity (no scan/click/message) — window unknown' }, { onlyNew });
     const ex = q.jobGet.get(key);
     const ivs = allowed(row, 'A3', { exceptId: ex && ex.id, loMs });
@@ -427,6 +440,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   function planA4(row) {
     if (row.stopped_at || !row.reg_at) return null;
     const key = keyFor(row, 'A4');
+    if (chSkip(row)) return plan(key, row.mc, 'A4', now(), { skip: chSkip(row) });
     if (!row.last_at) return plan(key, row.mc, 'A4', now(), { skip: 'no known chat activity — window unknown' });
     if (noMail(row)) return plan(key, row.mc, 'A4', now(), { skip: 'email opt-out in Spot form — no A4' });
     if (noMarketing(row)) return plan(key, row.mc, 'A4', now(), { skip: 'marketing=false — no gift messages (as d0), no A4' });
@@ -466,6 +480,8 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   // Для последующих A1i/A3/A4 A2r — обычное «другое сообщение» по правилу 4 (messages()).
   function confirmReg(mc, eventId, galleryUrl, why) {
     if (confirmMode() === 'off') return null;
+    const row = q.spotGet.get(mc);
+    if (chSkip(row)) { log('info', `A2r: ${chSkip(row)}`, ctx(mc)); return null; }
     const key = `spot:${mc}:${eventTag({ event_id: eventId })}:A2r:${regTag(galleryUrl)}`;
     const ins = q.jobAdd.run({ key, mc, step: 'A2r', status: 'scheduled', send_at: iso(), desired_at: iso(), reason: why,
       meta: JSON.stringify({ url: galleryUrl || null }), now: iso() });
@@ -484,7 +500,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   function onScan(m) {
     const t = now();
     const before = q.spotGet.get(m.id);
-    q.spotScan.run({ mc: m.id, at: iso(t) });
+    q.spotScan.run({ mc: m.id, at: iso(t), ch: shortChannel(m.ch || m.channel) });
     // новый визит (другой день) — незавершённые A3/A4 прошлого события больше не нужны
     const prev = before && (before.scan_at || before.reg_at);
     const newDay = before && before.reg_at && prev && ymd(Date.parse(prev)) !== ymd(t);
@@ -495,7 +511,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     const a1i = planA1i(row);
     planRec(row, t);
     if (!newDay) replanOnAction(row);
-    log('info', 'Spot scan: spot_ig записан', ctx(m.id));
+    log('info', `Spot scan: spot_ig записан (channel ${chOf(row)}${channelAllowed(row) ? '' : ' — skip: channel, без сообщений'})`, ctx(m.id));
     return { ok: true, a1i: a1i && a1i.status };
   }
 
@@ -514,7 +530,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     if (!Number.isFinite(r) || (Number.isFinite(v) && r <= v - 10 * MIN)) return false;
     log('warn', `${why}: регистрация найдена только через mc-status — восстанавливаем`, ctx(row.mc));
     const res = onRegistered({ mc: row.mc, eventId: st.eventId, name: st.name, lang: st.lang, galleryUrl: st.galleryUrl, giftUrl: st.giftUrl, closesAt: st.closesAt, regAt: st.regAt,
-      emailOptOut: Boolean(st.emailOptOut || st.unsub), marketing: st.marketing, offerUrl: st.offerUrl,
+      emailOptOut: Boolean(st.emailOptOut || st.unsub), marketing: st.marketing, offerUrl: st.offerUrl, ...(st.src ? { src: st.src } : {}),
       ...(st.giftDeadline !== undefined ? { giftDeadline: st.giftDeadline } : {}) }, { via: why });
     return { done: (res && res.done) || Promise.resolve() };
   }
@@ -522,7 +538,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   function onClick(m) {
     if (mode() === 'off') { log('info', 'Spot click: MC_SPOT=off — ничего не делаем', ctx(m.id)); return { skipped: 'MC_SPOT=off' }; }
     const t = now();
-    q.spotClick.run({ mc: m.id, at: iso(t) });
+    q.spotClick.run({ mc: m.id, at: iso(t), ch: shortChannel(m.ch || m.channel) });
     const row = q.spotGet.get(m.id);
     if (row.stopped_at) return { skipped: 'stopped' };
     if (regThisVisit(row)) { replanOnAction(row); return { ok: true, registered: true }; }
@@ -548,6 +564,13 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       gift_deadline: isoOr(b.giftDeadline, null), no_deadline: Object.prototype.hasOwnProperty.call(b, 'giftDeadline') && b.giftDeadline === null ? 1 : 0,
       offer_url: url(b.offerUrl), now: iso(),
     });
+    // src из Spot ('ig'|'fb'|'tt') — подтверждение канала визита (кнопка в директе ведёт на форму с &src=…)
+    const src = parseSrc(b.src);
+    if (src) {
+      const was = before && before.channel ? before.channel : null;
+      q.spotSetCh.run(src, iso(), mc);
+      if (was && was !== src) log('warn', `Spot registered: src=${src}, а скан/нажатие были из ${was} — канал по Spot`, ctx(mc));
+    }
     const dup = Boolean(before && before.reg_at && (before.event_id || null) === eventId);
     const row = q.spotGet.get(mc);
     cancel(row, ['REC'], 'registered');
@@ -581,7 +604,9 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   }
 
   // /mc/inbound: T_last (окно, правило 3), STOP. Ответ гостя — обычный ИИ.
-  function onInbound(key, text) {
+  // ch — канал входящего (ig | fb | tt): окно 24 ч у каждого канала своё, поэтому last_at и перенос A3/A4 — только если канал
+  // совпадает с каналом визита. STOP — из любого канала (человек один).
+  function onInbound(key, text, ch = 'ig') {
     const mc = mcId(key);
     markReplied(q.spotGet.get(mc));
     if (isStop(text)) {
@@ -592,6 +617,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     }
     const row = q.spotGet.get(mc);
     if (!row) return null;
+    if (shortChannel(ch) !== chOf(row)) { log('info', `Spot: входящее из ${shortChannel(ch)}, визит из ${chOf(row)} — окно визита не продлеваем`, ctx(mc)); return {}; }
     q.spotLast.run(iso(), iso(), mc);
     replanOnAction(q.spotGet.get(mc));
     return {};
@@ -620,7 +646,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       return 'dry';
     }
     try {
-      await send(key, text, buttons, `${j.step} (${why})`);
+      await send(key, text, buttons, `${j.step} (${why})`, CH_LONG[chOf(q.spotGet.get(j.mc))]);
       q.jobDone.run('sent', null, j.variant || null, iso(), iso(), j.id);
       log('info', `${j.step}: отправлено`, ctx(j.mc));
       return 'sent';
@@ -646,6 +672,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     if (!row) return done(j, 'skipped', 'no spot record');
     if (row.stopped_at) return done(j, 'cancelled', `stopped (${row.stop_reason || 'STOP'})`);
     if (j.key !== keyFor(row, j.step)) return done(j, 'skipped', 'superseded by a newer visit / event');
+    if (j.step !== 'REC' && chSkip(row)) return done(j, 'skipped', chSkip(row)); // канал визита сменился после планирования
 
     if (j.step === 'REC') {
       if (regThisVisit(row)) return done(j, 'skipped', 'not needed: registration received');
@@ -770,6 +797,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     const row = q.spotGet.get(j.mc);
     if (!row) return done(j, 'skipped', 'no spot record');
     if (row.stopped_at) return done(j, 'cancelled', `stopped (${row.stop_reason || 'STOP'})`);
+    if (chSkip(row)) return done(j, 'skipped', chSkip(row));
     if (humanActive(key)) return done(j, 'cancelled', 'handoff / Vlad is handling this chat');
     if (!row.last_at) return done(j, 'skipped', 'no known chat activity (no scan/click/message) — window unknown');
     if (Date.parse(row.last_at) + DAY - 5 * MIN <= now()) return done(j, 'skipped', 'Instagram 24 h window closed');
@@ -802,7 +830,9 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     const since = iso(now() - 30 * DAY);
     const jobs = {};
     for (const r of q.jobCounts.all(since)) { jobs[r.step] = jobs[r.step] || {}; jobs[r.step][r.status] = r.n; }
-    return { mode: mode(), confirm: mode() === 'off' ? `${confirmMode()} (inactive: MC_SPOT=off)` : confirmMode(), statusApi: Boolean(spotApi && spotApi.configured()), introUrl: Boolean(S.introUrl), introFor: S.introFor, last30d: { ...q.spotCounts.get(since), jobs } };
+    const byChannel = {};
+    for (const r of q.spotCountsByCh.all(since)) { const { ch, ...c } = r; byChannel[ch] = c; }
+    return { mode: mode(), confirm: mode() === 'off' ? `${confirmMode()} (inactive: MC_SPOT=off)` : confirmMode(), channels: S.channels || ['ig'], statusApi: Boolean(spotApi && spotApi.configured()), introUrl: Boolean(S.introUrl), introFor: S.introFor, last30d: { ...q.spotCounts.get(since), jobs, byChannel } };
   }
 
   // для тестов: пять правил и список сообщений по записи
@@ -810,4 +840,4 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   return { onScan, onClick, onRegistered, onInbound, onHandoff, recentScan, processDue, counts, runJob, inspect };
 }
 
-module.exports = { slotFor, pickSlot, createMcSpot, createSpotApi, closeDate, firstName, withParam, validMc, A1I, A2R, regTag, A3, A4, A4G, rtlLines, eventDayOf, spotChainTimes };
+module.exports = { slotFor, pickSlot, createMcSpot, createSpotApi, closeDate, firstName, withParam, validMc, funnelChannelAllowed, parseSrc, A1I, A2R, regTag, A3, A4, A4G, rtlLines, eventDayOf, spotChainTimes };
