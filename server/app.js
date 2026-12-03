@@ -107,7 +107,8 @@ function createApp({ cfg, service, store, provider }) {
   app.set('trust proxy', true);
 
   app.get('/health', (req, res) => res.json({ ok: true, version: cfg.VERSION, mode: cfg.MODE, kinds: cfg.KINDS, provider: provider.name, providerConfigured: provider.configured(), mc: cfg.MC ? cfg.MC.AI : 'off',
-    learn: cfg.LEARN ? 'on' : 'off', learnedRules: store.q.rulesActive.all().length }));
+    mcCoins: cfg.MC && cfg.MC.coins ? cfg.MC.coins.mode : 'off', learn: cfg.LEARN ? 'on' : 'off', learnedRules: store.q.rulesActive.all().length,
+    mcSpot: service.spotCounts ? service.spotCounts() : { mode: 'off' } }));
 
   // ---------- вебхук провайдера: сырое тело нужно для подписи ----------
   app.post('/wa/webhook', express.raw({ type: '*/*', limit: '1mb' }), (req, res) => {
@@ -136,8 +137,64 @@ function createApp({ cfg, service, store, provider }) {
     }
     const m = parseInbound(req.body);
     if (!m) { service.log('warn', 'ManyChat: тело без subscriber_id'); return res.status(400).json({}); }
-    try { service.handleMcInbound(m); } catch (e) { service.log('error', `ManyChat вход: ${e.message}`); }
+    try {
+      const r = service.handleMcInbound(m);
+      if (r && r.done) r.done.catch((e) => service.log('error', `ManyChat бонус: ${e.message}`));
+    } catch (e) { service.log('error', `ManyChat вход: ${e.message}`); }
     res.status(200).json({});
+  });
+
+  // ---------- ManyChat: бонусы Instagram ----------
+  // /mc/follow — «Say hi to new followers»: External Request ДО сообщения, ответ {welcome, lang} →
+  //   Response mapping $.welcome → поле ava_welcome → Send Message {{ava_welcome}}. Синхронно, без Wix (быстро).
+  // /mc/story — триггер Story Mention: сразу 200 {}, начисление/вопрос про почту — через ManyChat API после ответа.
+  const mcAuth = (req, res) => {
+    const auth = req.get('x-ava-key') || String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    if (!cfg.MC || !cfg.MC.secret || !safeEq(auth, cfg.MC.secret)) {
+      service.log('warn', 'ManyChat: неверный или пустой ключ — отклонено');
+      res.status(401).json({});
+      return null;
+    }
+    const m = parseInbound(req.body);
+    if (!m) { service.log('warn', 'ManyChat: тело без subscriber_id'); res.status(400).json({}); return null; }
+    return m;
+  };
+  app.post('/mc/follow', express.json({ type: () => true, limit: '64kb' }), (req, res) => {
+    const m = mcAuth(req, res); if (!m) return;
+    try { res.json(service.handleMcFollow(m)); } catch (e) {
+      service.log('error', `ManyChat follow: ${e.message}`);
+      res.status(500).json({});
+    }
+  });
+  app.post('/mc/story', express.json({ type: () => true, limit: '64kb' }), (req, res) => {
+    const m = mcAuth(req, res); if (!m) return;
+    res.status(200).json({});
+    Promise.resolve().then(() => service.handleMcStory(m)).catch((e) => service.log('error', `ManyChat story: ${e.message}`));
+  });
+
+  // ---------- воронка Spot × Instagram (MC_SPOT) ----------
+  // /mc/spot/scan  — External Request в начале A1 (Ref-ссылка Spot), X-AVA-Key; тело {id}
+  // /mc/spot/click — External Request на кнопке A1 перед A2, X-AVA-Key; тело {id}
+  // Ответ сразу 200 {} (ManyChat ничего не шлёт из ответа); при MC_SPOT=off — тоже 200 {}, ничего не делаем.
+  for (const [path, fn] of [['/mc/spot/scan', 'handleSpotScan'], ['/mc/spot/click', 'handleSpotClick']]) {
+    app.post(path, express.json({ type: () => true, limit: '64kb' }), (req, res) => {
+      const m = mcAuth(req, res); if (!m) return;
+      try { service[fn](m); } catch (e) { service.log('error', `${path}: ${e.message}`); }
+      res.status(200).json({});
+    });
+  }
+  // /mc/spot/registered — ava-spot-server после формы гостя с mc. Authorization: Bearer WA_INTERNAL_TOKEN.
+  // Тело { mc, eventId, name, lang, galleryUrl, giftUrl, closesAt, regAt, emailOptOut, marketing, giftDeadline, offerUrl } → { ok, duplicate, deadline, lastDmAt, A3, A4 }
+  app.post('/mc/spot/registered', (req, res) => {
+    const auth = String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    if (!cfg.INTERNAL_TOKEN || !safeEq(auth, cfg.INTERNAL_TOKEN)) return res.status(401).json({ ok: false, error: 'unauthorized' });
+    try {
+      const r = service.handleSpotRegistered(req.body);
+      res.status(r.status).json(r.json);
+    } catch (e) {
+      service.log('error', `/mc/spot/registered: ${e.message}`);
+      res.status(500).json({ ok: false, error: 'internal' });
+    }
   });
 
   // ---------- общий вход для терминала, галерей, Spot ----------

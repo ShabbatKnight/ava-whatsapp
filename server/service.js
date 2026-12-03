@@ -7,6 +7,8 @@ const { isNotOnWhatsApp } = require('./providers');
 const crypto2 = require('crypto');
 const { guard } = require('./ai');
 const { isMcKey, mcId, mcRules, CHANNEL_LABEL } = require('./manychat');
+const { createMcCoins } = require('./mcCoins');
+const { createMcSpot, createSpotApi } = require('./mcSpot');
 const { checkRule, similar, changed, activeRuleTexts } = require('./learn');
 
 const STOP_WORDS = new Set(['stop', 'unsubscribe', 'הסר', 'הסרה', 'להסיר', 'стоп', 'отписаться', 'отписка', 'отписать']);
@@ -21,7 +23,7 @@ function isStop(text) {
   return STOP_WORDS.has(t);
 }
 
-function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null, ai = null, manychat = null, learner = null }) {
+function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null, ai = null, manychat = null, learner = null, loyalty = null, spotApi = null }) {
   const { q } = store;
   const iso = (t = now()) => new Date(t).toISOString();
   const allowlist = new Set(cfg.TEST_ALLOWLIST.map((p) => toE164(p)).filter(Boolean));
@@ -380,14 +382,80 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   }
   const silence = (key) => q.chatUpsert.run({ phone: key, inb: null, echo: iso(), out: null });
 
+  function saveMcMeta(m) {
+    const meta = { ...mcMeta(m.key), channel: m.channel, updated: iso() };
+    for (const [k, v] of Object.entries({ firstName: m.firstName, lastName: m.lastName, igUsername: m.igUsername, language: m.language, liveChatUrl: m.liveChatUrl })) if (v) meta[k] = v;
+    q.kvSet.run(`mcmeta:${m.key}`, JSON.stringify(meta));
+    return meta;
+  }
+
+  // карточка ManyChat: текст + URL-кнопки (воронка Spot, B3). Окно 24 ч — как у sendMc. В историю — как исходящее,
+  // чтобы ИИ видел контекст, когда человек ответит («כן» на A4).
+  async function sendMcCard(key, text, buttons, why, source = 'spot') {
+    if (!windowOpen(key)) { const e = new Error('24-часовое окно закрыто: в Instagram/Messenger бот писать не может'); e.windowClosed = true; throw e; }
+    if (!manychat || !manychat.configured()) throw new Error('MC_API_TOKEN не задан');
+    const meta = mcMeta(key);
+    const ch = meta.channel || 'instagram';
+    const r = buttons && buttons.length ? await manychat.sendCard(mcId(key), ch, text, buttons) : await manychat.sendText(mcId(key), ch, text);
+    q.chatUpsert.run({ phone: key, inb: null, echo: null, out: iso() });
+    q.msgAdd.run(key, iso(), 'out', source, `${text}${buttons && buttons.length ? `\n${buttons.map((b) => `[${b.caption}]`).join(' ')}` : ''}`);
+    log('info', `ManyChat: карточка отправлена (${why})`, { phone: key });
+    return r;
+  }
+
+  // бонусы Instagram (подписка, сторис) — server/mcCoins.js; B3 ставит воронка (server/mcSpot.js)
+  const coins = createMcCoins({ cfg, q, now, log, notifier, loyalty, mcId, sendMc: (...a) => sendMc(...a),
+    // сторис гостя Spot (скан за 7 дней) начисляет ava-spot-server по почте гостя
+    isSpotGuest: (key) => spot.recentScan(key), spotStory: (mc) => spotStatusApi.story(mc) });
+  // воронка A «гость Spot через Instagram» + B3 — server/mcSpot.js
+  const spotStatusApi = spotApi || createSpotApi({ url: (MC.spot || {}).url, token: cfg.INTERNAL_TOKEN });
+  const spot = createMcSpot({ cfg, q, now, log, notifier, spotApi: spotStatusApi,
+    send: (key, text, buttons, why) => sendMcCard(key, text, buttons, why, 'spot'),
+    humanActive: (key) => humanActive(key), isStop, mcMeta });
+
+  // ---------- ManyChat: новый подписчик (/mc/follow) ----------
+  // Синхронно: ManyChat ждёт текст приветствия в ответе External Request (Response mapping → поле ava_welcome).
+  function handleMcFollow(m) {
+    const meta = saveMcMeta(m);
+    // гость Spot (spot_ig < MC_SPOT_IG_DAYS): его подарок — SPOT50; приветствие и коины за подписку — нет
+    if (spot.recentScan(m.key)) {
+      coins.markWelcomeSuppressed(m.key); // и после 7 дней повторная подписка не получит B1
+      log('info', 'ManyChat follow: гость Spot (spot_ig) — приветствие не шлём', { phone: m.key });
+      return { welcome: '', skip: true };
+    }
+    return coins.onFollow(m.key, meta);
+  }
+
+  // ---------- воронка Spot: входы ----------
+  // scan/click — действие человека в Direct (Ref-ссылка, нажатие кнопки): открывают окно 24 ч
+  function handleSpotScan(m) {
+    saveMcMeta(m);
+    if (MC.spot && MC.spot.mode !== 'off') q.chatUpsert.run({ phone: m.key, inb: iso(), echo: null, out: null });
+    return spot.onScan(m);
+  }
+  function handleSpotClick(m) {
+    saveMcMeta(m);
+    if (MC.spot && MC.spot.mode !== 'off') q.chatUpsert.run({ phone: m.key, inb: iso(), echo: null, out: null });
+    return spot.onClick(m);
+  }
+  const handleSpotRegistered = (body) => spot.onRegistered(body);
+  const processSpotDue = () => spot.processDue();
+
+  // ---------- ManyChat: отметка в сторис (/mc/story) ----------
+  // Отметка — сообщение клиента: окно 24 ч открыто, отвечаем через ManyChat API. Текст (last_input_text) не читаем — он может быть старым.
+  function handleMcStory(m) {
+    const meta = saveMcMeta(m);
+    q.chatUpsert.run({ phone: m.key, inb: iso(), echo: null, out: null });
+    q.msgAdd.run(m.key, iso(), 'in', 'story', '[отметка AVA в сторис]');
+    return coins.onStory(m.key, meta);
+  }
+
   // ---------- вход ManyChat: /mc/inbound ----------
-  // m — результат manychat.parseInbound. Ничего не отправляет: складывает в inbox, ИИ ответит после AI_DEBOUNCE_SEC тишины.
+  // m — результат manychat.parseInbound. Складывает в inbox, ИИ ответит после AI_DEBOUNCE_SEC тишины.
+  // Исключение — email для бонуса Instagram (контакт ждёт подарок): начисление и ответ сразу, без ИИ.
   function handleMcInbound(m) {
     const key = m.key;
-    const prev = mcMeta(key);
-    const meta = { ...prev, channel: m.channel, updated: iso() };
-    for (const [k, v] of Object.entries({ firstName: m.firstName, lastName: m.lastName, igUsername: m.igUsername, language: m.language, liveChatUrl: m.liveChatUrl })) if (v) meta[k] = v;
-    q.kvSet.run(`mcmeta:${key}`, JSON.stringify(meta));
+    const meta = saveMcMeta(m);
     const ctx = { kind: 'mc', phone: key };
     // повтор: ManyChat не даёт id сообщения; тот же текст за MC_DUP_SEC — ретрай или повторный вызов правила, не новый вопрос
     const last = q.mcLastIn.get(key);
@@ -396,12 +464,25 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       return { status: 'dup' };
     }
     q.chatUpsert.run({ phone: key, inb: iso(), echo: null, out: null });
-    if (m.botOff) silence(key); // поле bot_off в ManyChat (Влад ведёт диалог сам)
+    if (m.botOff) { // поле bot_off в ManyChat (Влад ведёт диалог сам): бот молчит, DM воронки Spot отменяются
+      silence(key);
+      try { spot.onHandoff(key); } catch (e) { log('error', `Spot handoff (bot_off): ${e.message}`, ctx); }
+    }
     q.msgAdd.run(key, iso(), 'in', null, m.text);
+    let spotRes = null;
+    try { spotRes = spot.onInbound(key, m.text); } catch (e) { log('error', `Spot: ${e.message}`, ctx); }
+    if (spotRes && spotRes.done) spotRes.done.catch(() => {});
+    // ответ на предложение времени (A4 / A3+) — только черновик Владу, даже при MC_AI=auto
+    const bonus = coins.onInbound(key, m.text, meta); // email для бонуса за сторис
+    if (bonus && !bonus.toAi) {
+      const id = q.inboxAdd.run(iso(), key, m.text, null, 'coins').lastInsertRowid;
+      log('info', `ManyChat ${m.channel}: email для бонуса — без ИИ`, ctx);
+      return { status: 'coins', id, done: bonus.done };
+    }
     const status = aiModeFor(key) === 'off' ? 'human' : 'new';
     const id = q.inboxAdd.run(iso(), key, m.text, null, status).lastInsertRowid;
     log('info', `ManyChat ${m.channel}: входящее${status === 'human' ? ' (MC_AI=off — только сохранено)' : ''}`, ctx);
-    return { status: 'stored', id };
+    return { status: 'stored', id, done: bonus ? bonus.done : null };
   }
 
   const humanActive = (phone) => {
@@ -542,7 +623,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     const ids = rows.map((r) => r.id);
     const mark = (status, draft, note) => { for (const id of ids) q.inboxSet.run(status, draft, note, id); };
     const texts = rows.map((r) => r.text || '[вложение без текста]');
-    const mode = aiModeFor(phone);
+    let mode = aiModeFor(phone);
     const mc = isMcKey(phone);
     if (mode === 'off') { mark('human', null, 'ИИ выключен'); return 'off'; }
     if (humanActive(phone)) { mark('human', null, mc ? `Влад ведёт диалог (ответ/передача за последние ${cfg.HUMAN_SILENCE_HOURS} ч)` : `Влад отвечал из приложения за последние ${cfg.HUMAN_SILENCE_HOURS} ч`); return 'human'; }
@@ -604,6 +685,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   // Instagram / Messenger: ответы Влада из приложения сервер не видит — после передачи бот молчит в этом чате
   // HUMAN_SILENCE_HOURS (MC_HANDOFF_SILENCE) и, если задан MC_HANDOFF_TAG, ставит тег в ManyChat (условие в Default Reply)
   async function mcHandedOff(key) {
+    try { spot.onHandoff(key); } catch (e) { log('error', `Spot handoff: ${e.message}`, { phone: key }); }
     if (MC.handoffSilence) silence(key);
     if (MC.handoffTag && manychat && manychat.configured()) {
       try { await manychat.addTag(mcId(key), MC.handoffTag); } catch (e) { log('warn', `ManyChat: тег «${MC.handoffTag}» не поставлен: ${e.message}`, { phone: key }); }
@@ -715,17 +797,18 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     const since = iso(now() - 7 * 24 * 3600e3);
     const stuck = q.stuck.all(iso(now() - 10 * 60e3));
     return {
-      mode: cfg.MODE, kinds: cfg.KINDS, ai: cfg.AI, mcAi: MC.AI, mcConfigured: Boolean(manychat && manychat.configured()), provider: provider.name, providerConfigured: provider.configured(),
+      mode: cfg.MODE, kinds: cfg.KINDS, ai: cfg.AI, mcAi: MC.AI, mcCoins: MC.coins ? MC.coins.mode : 'off', mcConfigured: Boolean(manychat && manychat.configured()), provider: provider.name, providerConfigured: provider.configured(),
       allowlist: [...allowlist].map(mask), counts: q.countByStatus.all(since), stuck: stuck.length,
       stoplist: q.stopAll.all().map((r) => ({ ...r, phone: mask(r.phone) })),
       bad: q.badAll.all().map((r) => ({ ...r, phone: mask(r.phone) })),
       lastReconcile: (q.kvGet.get('last_reconcile') || {}).v || null,
       learn: cfg.LEARN ? 'on' : 'off', learnedRules: q.rulesActive.all().length,
+      mcSpot: spot.counts(),
     };
   }
 
   return { enqueue, processDue, planReminder, handleWixReminder, planConfirm, handleWixConfirm, resolveReschedule, reconcile, reconcileDue, handleEvents, handleInbox,
-    ai, handleAiBatch, processAiDue, handleMcInbound, mcMeta, chatInfo, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
+    ai, handleAiBatch, processAiDue, handleMcInbound, handleMcFollow, handleMcStory, handleSpotScan, handleSpotClick, handleSpotRegistered, processSpotDue, spotCounts: () => spot.counts(), spotInspect: () => spot.inspect, mcMeta, chatInfo, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
     sendText, windowOpen, humanActive, unstop, stats, log, isStop,
     learnFromEdit, activeRules, revokeRule, listRules, ruleLink, rulesLink, checkRuleLink, checkRulesLink };
 }

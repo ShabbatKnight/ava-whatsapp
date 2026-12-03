@@ -37,6 +37,8 @@ WhatsApp для клиентов студии AVA. Email остаётся осн
 | `GET` или `POST /wa/wix?k=<WA_WIX_SECRET>&kind=reminder\|confirm&bookingId=<id>` | секрет в URL | шаг автоматизации Wix. `bookingId` берётся из query или из любого места тела (`bookingId`, `booking.id`). Сервер **сам** перечитывает бронь и контакт через Wix API, поэтому подделанное тело ничего не даёт. Всегда отвечает 200, чтобы Wix не повторял запрос (кроме ответа 403 на неверный секрет) |
 | `POST /wa/webhook` | подпись Telnyx (Ed25519) | входящие (`message.received`), статусы (`message.sent`, `message.read`, `message.finalized`), ответы Влада из приложения (`message.echo`), `whatsapp.account.update` |
 | `POST /mc/inbound` | заголовок `X-AVA-Key: <MC_SECRET>` (или `Authorization: Bearer …`) | ManyChat (Instagram Direct / Messenger): External Request из Default Reply. Тело — см. «ManyChat». Отвечает сразу `200 {}` (без контента), ответ ИИ уходит позже через ManyChat API |
+| `POST /mc/follow` | `X-AVA-Key: <MC_SECRET>` | ManyChat «Say hi to new followers»: External Request до приветствия. Ответ `200 {"welcome": "<текст со ссылкой ?promo=IG25>", "lang": "he\|ru", "skip": false}` (Response mapping → `ava_welcome`, `ava_skip`); гостю Spot и при повторной подписке — `{"welcome": "", "skip": true}`. Wix не вызывается, почту не ждём. См. «Бонусы Instagram» |
+| `POST /mc/story` | `X-AVA-Key: <MC_SECRET>` | ManyChat триггер Story Mention. Сразу `200 {}`; начисление или вопрос про почту уходит через ManyChat API |
 | `GET` / `POST /ai/r/<id>?e=&s=` | подпись HMAC (`WA_ADMIN_KEY`), 7 дней | кнопка «Undo» из Telegram: страница правила, выученного из правки; кнопка на странице (POST) переводит правило в `revoked`. GET ничего не меняет |
 | `GET /ai/rules?e=&s=` или `?k=<WA_ADMIN_KEY>`, `POST /ai/rules/<id>/revoke` | подпись (7 дней) или ключ | кнопка «All rules»: список активных правил с кнопкой Revoke у каждого, последние отменённые |
 | `GET /admin?k=<WA_ADMIN_KEY>` | ключ | режим, счётчики за 7 дней, последние 200 отправок и событий, стоп-лист, входящие, снятие стопа |
@@ -86,6 +88,13 @@ WhatsApp для клиентов студии AVA. Email остаётся осн
 | `MC_HANDOFF_TAG` | нет | имя тега ManyChat, который сервер ставит контакту при передаче Владу (напр. `Нужен Влад`; тег должен уже существовать в ManyChat). Пусто — тег не ставится |
 | `MC_HANDOFF_SILENCE` | нет | `off` — после передачи Владу бот НЕ замолкает в этом чате (по умолчанию молчит `WA_HUMAN_SILENCE_HOURS`) |
 | `MC_DUP_SEC` | нет | тот же текст от того же контакта за N секунд считается повтором и не обрабатывается, по умолчанию 600 |
+| `MC_COINS` | нет | бонусы Instagram за сторис: `on` — начислять AVA Coins (Wix Loyalty; гостю Spot — через Spot); `off` (по умолчанию) — ничего не начисляется (в том числе Spot не вызывается), Владу в Telegram «⏸ … NOT awarded» |
+| `MC_STORY_COINS` | нет | коинов за отметку в сторис, по умолчанию 5 (CoinRules `social`). За подписку бот коины не начисляет (раунд 8: код IG25 в ссылке приветствия) |
+| `MC_FOLLOW_PROMO` | нет | код коинов в ссылке приветствия B1, по умолчанию `IG25` (CMS PromoOffers) |
+| `MC_STORY_DAYS` | нет | сторис: не чаще раза в N дней на Instagram-аккаунт и на email, по умолчанию 30 |
+| `MC_PENDING_DAYS` | нет | сколько дней ждать email после вопроса о почте за сторис, по умолчанию 14 |
+| `MC_SIGNUP_PATH` / `MC_REWARDS_PATH` | нет | страницы сайта для ссылок в ответах (+ `/he`, `/ru` по языку): по умолчанию `/account/my-account` и `/account/my-rewards` |
+| `MC_LOYALTY_APP_ID` | нет | `appId` в earn-points, по умолчанию как в галереях (`553c79f3-…`, «начислено вручную») |
 
 ## Шаблоны: подача в Telnyx (категория UTILITY)
 
@@ -257,6 +266,106 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 6. Больше `LEARN_RULES_LIMIT` (200) активных правил — в промпт идут самые новые, в Telegram предупреждение «over the limit». Отменённые правила остаются в базе (не удаляются).
 
 Выключить: `LEARN_FROM_EDITS=off`. `/health` показывает `learn` и `learnedRules` (число активных правил). Журнал `/admin`: «обучение: …» (новое правило, частная правка, дубликат, отклонено).
+
+## Бонусы Instagram: подписка и отметка в сторис (0.7.0 → раунд 8 спецификации)
+
+Код — `server/mcCoins.js` (логика и тексты), `server/loyalty.js` (Wix Contacts + Loyalty), таблица `mc_coins`.
+
+**Подписка (B1, раунд 8).** ManyChat «Say hi to new followers» → External Request `POST /mc/follow` (Full Contact Data) → `{"welcome": "...", "lang": "...", "skip": false}` → ManyChat отправляет `{{ava_welcome}}`. Текст — приветствие со ссылкой регистрации с кодом коинов **IG25** (`MC_FOLLOW_PROMO`; код в CMS PromoOffers, как SPOT50): `{SITE}/{lang}/account/my-account?promo=IG25&utm_source=instagram&utm_medium=instagram&utm_campaign=follow-b1`. Язык — по буквам имени и ника (иврит → HE, кириллица → RU, иначе HE + строка «Prefer English or Russian? Just reply in your language 🙂»). **Почту не спрашиваем, коины за подписку бот не начисляет** (их даёт код при регистрации), B2/B3 отменены; ответы человека — в обычный ИИ. `skip: true` и пустой welcome — гостю Spot (скан < 7 дней), при повторной подписке (приветствие уже было) и аккаунту, получившему бонус за подписку до раунда 8. Атрибуция подписчиков — по utm и коду IG25 в PromoRedemptions (метка Wix «Source: Instagram follow» больше не ставится).
+
+**Сторис.** Триггер Story Mention → `POST /mc/story`:
+- **гость Spot** (скан за 7 дней) — бонус за сторис по этому аккаунту за 30 дней уже был → «спасибо» + Telegram «refused (30 days)», Spot не вызывается; при `MC_COINS=off` или `MC_SPOT=dry` Spot не вызывается: «спасибо» + Telegram «⏸ Story coins NOT awarded (Spot guest, …)». Иначе `POST ${SPOT_URL}/api/spot/mc-story {mc}` (Bearer `WA_INTERNAL_TOKEN`, 5 с) → Spot начисляет 5 коинов по почте гостя (раз в 30 дней на почту) и отвечает `{ok, awarded, amount, lang, name, reason}`; `awarded` → «спасибо, начислили N» на языке `lang`, иначе «спасибо»; Spot недоступен / ошибка → «спасибо» + Telegram «Spot story coins NOT awarded — award manually»; Spot не нашёл гостя (`not_found`) → обычная ветка ниже. Почту не спрашиваем. Начисление Spot записывается в `mc_coins` (story/ok, `idem='spot'`) — лимит 30 дней действует и для обычной ветки;
+- **остальные** — при `MC_COINS=off` только «спасибо» (почту не спрашиваем) и Telegram «⏸ NOT awarded»; иначе email уже известен (kv `mcemail:`) → (если счёт Loyalty уже был — история: «Instagram story mention…», в том числе «(AVA Spot)», за 30 дней → не начисляем, «спасибо»; историю прочитать нельзя → не начисляем, Telegram «award manually after check») → +5 «Instagram story mention» (контакт Wix по email → счёт Loyalty → `earn-points` с `idempotencyKey`) и «спасибо»; лимит 30 дней (на аккаунт и на email) → только «спасибо»; email неизвестен → «спасибо + на какую почту добавить 5 AVA Coins?» → email в Direct (`/mc/inbound`) → начисление и ответ сразу (без ИИ; если в сообщении есть вопрос — ИИ ответит и на него).
+
+**Telegram (EN).** Каждое начисление (🪙), отказ (⛔), выключенный `MC_COINS` (⏸ — ничего не начисляется), ошибка Wix (⚠️ «award manually», клиенту — «подарок добавим в ближайшее время»).
+
+**Ключ Wix.** Тот же `WIX_API_KEY`; нужны права Contacts (чтение и создание) и Loyalty (счёт, начисление).
+
+### Настройка ManyChat: «AVA Spot — Instagram entry» (делает Влад, после деплоя)
+
+Автоматизация, которую запускает Ref-ссылка с QR-кода Spot (спецификация, раздел 5.1).
+
+1. Automations → «AVA Spot — Instagram entry» → Flow Builder. **Убрать оба Condition «Follows your account»** (проверки подписки нет — решение Влада 2.12).
+2. **Первым шагом — Actions → External Request**: POST `https://ava-whatsapp-production.up.railway.app/mc/spot/scan`; Headers `X-AVA-Key` = `MC_SECRET`; Body (JSON) `{"id": "{{contact_id}}"}`; Response mapping пустой. Там же **Add Tag** `spot_ig` — только для аналитики (в условия других автоматизаций не ставить: подавление приветствия держит сервер).
+3. **A1 — Send Message**, текст дословно:
+   > היי! כאן AVA 📸
+   > כדי לקבל את התמונות — עקבו אחרינו: לחצו על ava.selfphoto למעלה ← "עקוב", ואז על הכפתור 👇
+   >
+   > Hi! It's AVA 📸 To get your photos, follow us (tap ava.selfphoto at the top → Follow), then tap the button 👇
+
+   Кнопка (тип «Flow / следующий шаг», не URL): «עקבתי ✓ לתמונות». URL-кнопку «Подписаться», открывающую браузер, не ставить.
+4. Кнопка ведёт на шаг **Actions → External Request**: POST `https://ava-whatsapp-production.up.railway.app/mc/spot/click`; Headers `X-AVA-Key`; Body `{"id": "{{contact_id}}"}`.
+5. Затем **A2 — Send Message**, текст дословно:
+   > מעולה! 🤍 הרשמה קצרה של 20 שניות — והתמונות שלכם יופיעו בגלריה מיד אחרי הצילום 👇
+   >
+   > Great! A quick 20-second sign-up and your photos show up in the gallery right after you shoot 👇
+
+   URL-кнопка «לגלריה 📸» → `https://spot.anivea.com/s/ICSV2HTT?mc={{contact_id}}&src=ig` (Contact Id подставляется как переменная).
+6. Переименовать автоматизацию (убрать «Untitled»), Publish.
+7. Railway → ava-whatsapp → Variables: `SPOT_URL=https://spot.anivea.com`, при желании `MC_SPOT_INTRO_URL` (по умолчанию рилс студии), `MC_SPOT=dry` (проверка: в журнале и Telegram «[dry] Spot A3», ничего не уходит) → затем `MC_SPOT=on`. В Spot: `WA_URL` и `WA_INTERNAL_TOKEN` (то же значение, что в ava-whatsapp) — вставляет Влад.
+   - **Одновременно с `MC_SPOT=on`** в Railway Spot ставится `SPOT_IG_GIFT_DEADLINE=on` (дедлайн 24 ч у подарка гостей из Instagram в галерее и d0 — его обещают A3/A4; дедлайн фиксируется при регистрации), а в Spot должен стоять `SPOT_CHAIN_SHABBAT=off` (письма и в шаббат — ava-whatsapp так и считает их время; иначе `MC_SPOT_CHAIN_SHABBAT=on`).
+   - Полный порядок со стороны Spot — README ava-spot-server, раздел [«Порядок включения»](https://github.com/ShabbatKnight/ava-spot-server/blob/main/README.md#порядок-включения-после-merge-и-деплоя-переменные-вставляет-влад).
+
+### Настройка ManyChat для бонусов (делает Влад)
+
+Перед началом: `MC_COINS` в Railway оставить `off` до проверки (приветствие работает и так), Default Reply уже настроен (раздел выше).
+
+**А. Поле.** Settings → Fields → User Fields → New: имя `ava_welcome`, тип Text.
+
+**Б. «Say hi to new followers» → Flow Builder.** Automations → «Say hi to new followers» (сейчас остановлена) → ⋯ → Switch to Flow Builder. По документации ManyChat Follow to DM настраивается как Quick Automation (задержка, Opening DM с кнопкой, follow-up); про действия до первого сообщения документация молчит — проверить в редакторе:
+
+Схема (единственная, 0.8.0):
+1. **Actions → Set User Field**: очистить **оба** поля — `ava_welcome` = пусто и `ava_skip` = пусто (чтобы не осталось значение прошлого раза). Поле `ava_skip` (Text) создать так же, как `ava_welcome`.
+2. **Actions → External Request**: POST `https://ava-whatsapp-production.up.railway.app/mc/follow`; Headers `X-AVA-Key` = `MC_SECRET`; Body — **Full Contact Data**; **Response mapping**: `$.welcome` → `ava_welcome`, `$.skip` → `ava_skip`. Сервер всегда отвечает `{welcome, lang, skip}`; `skip: true` и пустой `welcome` — гостю Spot (spot_ig < 7 дней), аккаунту, уже получившему бонус за подписку, и аккаунту, которому приветствие B1 уже отправлялось (повторная подписка).
+3. **Condition**: `ava_skip` ≠ true **И** `ava_welcome` не пусто → **Send Message** `{{ava_welcome}}`. Иначе — ничего не слать (ветки со статичным текстом нет: если сервер недоступен, лучше промолчать, чем прислать подарок гостю Spot).
+
+**Подавление — только на сервере.** Тег `spot_ig` в ManyChat ставится для аналитики, в условия «Say hi» его не добавлять: сервер сам знает, кто сканировал Spot (запись скана — в любом режиме `MC_SPOT`, даже off).
+
+Важно: Meta позволяет одно сообщение новому подписчику (раз в неделю на человека, только тем, кто ещё не писал в директ); старые кнопки FAQ / Portfolio / Receive AVA Coins убрать — ссылка регистрации с кодом IG25 уже в тексте приветствия (раунд 8), ответы человека ловит Default Reply. Если ManyChat не даёт убрать кнопку — оставить одну безобидную («🎁»).
+
+**В. Story Mention.** Automations → «Story Mention Coins» (остановлена) → Flow Builder: триггер Instagram **Story Mention** → блок Actions → External Request: POST `https://ava-whatsapp-production.up.railway.app/mc/story`, Headers `X-AVA-Key`, Body — Full Contact Data, Response mapping пустой. Старые сообщения и сбор email из этой автоматизации **удалить из флоу** (иначе два ответа): ответ шлёт сервер. Если ManyChat требует хотя бы одно сообщение — поставить его в ветку, которая не выполняется, или оставить пустой флоу только с Actions.
+
+**Г. Проверка (по «да» Влада).** Подписаться тестовым аккаунтом → приветствие со ссылкой `?promo=IG25…` (почту бот не просит). Сторис при `MC_COINS=off` — отметить AVA в сторис → только «спасибо» (без вопроса о почте и без обещания коинов), в Telegram «⏸ … NOT awarded (MC_COINS=off)»; гость Spot при `MC_COINS=off` или `MC_SPOT=dry` — Spot не вызывается, «спасибо» и Telegram «⏸ Story coins NOT awarded (Spot guest, …)». Затем `MC_COINS=on` → сторис с другого аккаунта → вопрос о почте → почта → 🪙 в Telegram, +5 в Wix Loyalty, ответ в директе.
+
+## Воронка Spot × Instagram (0.8.0, состояние после раундов 7–12)
+
+Спецификация воронок от 2.12.2026 (`funnel-spec.md`; раунд 7 — решения Влада 2.12 22:00; время сообщений — раздел 20, раунд 15). Код — `server/mcSpot.js` (чистые `pickSlot`, `spotChainTimes`, `slotFor`; пять правил `allowed()`; тексты; планировщик), таблицы `mc_spot` (одна строка на контакт ManyChat) и `mc_jobs` (серверные сообщения: `key` UNIQUE, статус `sending` ставится до отправки). Выключатель `MC_SPOT=off|dry|on` (по умолчанию off: скан пишется — он нужен для подавления приветствия, — но сообщения не планируются; dry — всё планируется и пишется в журнал, A3/A4 — строка в Telegram, ManyChat не вызывается).
+
+**Входы.**
+- `POST /mc/spot/scan` (External Request в начале A1, `X-AVA-Key`=`MC_SECRET`, тело `{"id": "{{contact_id}}"}`) → spot_ig, окно 24 ч, A1i, проверка REC. Ответ `200 {}`.
+- `POST /mc/spot/click` (External Request на кнопке «עקבתי ✓ לתמונות» перед A2) → окно 24 ч, REC через 90 мин. Ответ `200 {}`.
+- `POST /mc/spot/registered` (ava-spot-server, `Authorization: Bearer WA_INTERNAL_TOKEN`), тело `{ mc, eventId, name, lang, galleryUrl, giftUrl, closesAt, regAt, emailOptOut, marketing, giftDeadline, offerUrl }` → A3 и A4 → `{ ok, duplicate, deadline, lastDmAt, A3:{status,at,reason}, A4:{…} }` (`lastDmAt` — ISO последнего отправленного DM A1i/A3/A4 или null). Неверный `mc` — 400. Повтор того же события ничего не перезаписывает (первая регистрация побеждает; другое имя → тексты без имени).
+- Перед A3/A4 и в REC — `GET ${SPOT_URL}/api/spot/mc-status?mc=` (Bearer): `{ registered, eventId, claimed, booked, unsub, emailOptOut, marketing, giftDeadline, offerUrl, closesAt, name, lang, galleryUrl, giftUrl, regAt }`.
+
+**Время сообщений — пять правил (раунд 15, спецификация раздел 20; заменяют все частные минимумы прошлых раундов).** Для каждого серверного DM (A1i, A3, A4, A4g) одна функция ограничений `allowed()` и одна процедура поиска слота `pickSlot()` (желаемое время → ближайшее разрешённое в окне, по минутам):
+1. **Часы:** A3/A4/A4g — `MC_SPOT_HOURS` (10:00–20:00); A1i — `MC_SPOT_VISIT_HOURS` (09:00–22:00) и только в день визита. Шаббата для DM нет; Йом Кипур (`BLOCK_DATES`) — как везде.
+2. **Окно Instagram:** не позже последнего действия человека (скан / нажатие / сообщение) + 24 ч − 15 мин (`MC_SPOT_WINDOW_MARGIN_MIN`). При отправке окно считается закрытым с «действие + 24 ч − 5 мин» (запас на шаг планировщика).
+3. **Не перебивать:** не раньше чем через 30 мин (`MC_SPOT_GAP_MIN`) после последнего действия человека. STOP и передача Владу отменяют всё.
+4. **Не надоедать:** не ближе 30 мин к любому другому сообщению этому человеку — нашим DM (отправленным и запланированным) и письмам Spot: d0 каждой регистрации (регистрация + 5 мин, но не раньше lastDmAt + 30 — так его ставит Spot), e1/e2/e3 обеих цепочек при повторном визите и второй почты пары (`last_reg_at`). Время писем — по формуле spotChain (`spotChainTimes`: e1 ≥ max(день события + 1 10:00, T_reg + 12 ч); e2 ≥ max(день 3 10:00, e1 + 40 ч) — только при `marketing && !emailOptOut`; e3 ≥ max(closesAt − 2 дня, прошлое + 40 ч); часы 10–20; шаббат писем — только при `MC_SPOT_CHAIN_SHABBAT=on`) плюс 15 мин на пачки (`MC_SPOT_CHAIN_BATCH_MIN`).
+5. **Одно продающее сообщение в день:** A4/A4g — в календарный день после дня A3.
+
+Если в момент отправки правила не выполняются (сообщение гостя, другое сообщение, простой сервиса, mc-status недоступен), слот ищется заново той же процедурой.
+- **A1i «знакомство»** — скан + 60 мин (`MC_SPOT_INTRO_MIN`), вперёд, только в день визита, раз на визит; уходит, только если к моменту отправки **нет регистрации этого визита** (`MC_SPOT_INTRO_FOR=unregistered`, по умолчанию; `all` — всем, с правилом 4). Перед отправкой незарегистрированному — mc-status (REC): регистрация нашлась → A1i не уходит. При регистрации запланированный A1i отменяется. Текст HE + EN (спец. 12.2), без кнопки, последней строкой — `MC_SPOT_INTRO_URL` (по умолчанию рилс студии `https://www.instagram.com/reel/DdUUeIlAeRx/`; явно пустая переменная — A1i не планируется).
+- **A3** — желаемо регистрация + 4 ч (`MC_SPOT_A3_HOURS`); ближайшее разрешённое сначала в день регистрации, потом на следующий день; не нашлось — пропуск. Вторая строка — подарок с дедлайном: дедлайн завтра — «בתוקף 24 שעות, עד מחר ב-HH:MM / valid for 24 hours, until tomorrow HH:MM / действует 24 часа, до завтра HH:MM»; дедлайн сегодня — «בתוקף עד היום ב-HH:MM / valid until today HH:MM / действует до сегодня HH:MM». claimed, отказ от писем, `marketing=false` или A3 после дедлайна — без строки и кнопки подарка.
+- **Дедлайн подарка ₪50** гостю из Instagram: `giftDeadline` из Spot; поле пришло и равно `null` — дедлайна нет (гость обычного QR, `no_deadline`): A3 со второй строкой без «24 ч» («ומתנה קטנה: ₪50 … הקוד כבר בקישור 👇» и EN/RU из раздела 3), A4 — только A4g (claimed/booked), иначе пропуск; поля нет совсем — T_reg + 24 ч (`MC_SPOT_GIFT_HOURS`).
+- **A4 — последнее напоминание о дедлайне**: желаемо дедлайн − 75 мин (`MC_SPOT_A4_BEFORE_DEADLINE_MIN`), не позже дедлайн − 30 мин (`MC_SPOT_A4_DEADLINE_MARGIN_MIN`); ближайшее в обе стороны (при равенстве — позднее); не помещается — слот A4g (вариант выбирается при отправке), иначе пропуск. «Ещё около N ч» (вниз; 1 — единственное число; < 1 ч — «меньше часа»), кнопка «לקבל ₪50 🎁 / Claim ₪50 🎁 / Забрать ₪50 🎁» → giftUrl + `c=dm-a4`. Не уходит при отказе от писем, `marketing=false` и закрытой галерее; при claimed или booked вместо него — A4g. Ответ гостя — обычный ИИ-режим.
+- **A4g «сертификат»** (раунд 9) — вариант A4 для гостя, который уже забрал ₪50 (claimed) или записался (booked): «{name}, שמחים שנהניתם 🤍 … שובר מתנה לצילום באווא …» (HE/EN/RU — спец. 14.1), кнопка «לשובר מתנה 🎁 / Gift card 🎁 / Сертификат 🎁» → `offerUrl` из Spot + `c=dm-a4g`, без него — `https://www.anivea.com/gift?utm_source=instagram&utm_medium=instagram&utm_campaign=spot-dm&utm_content=dm-a4g`. Желаемо — как можно позже в окне. Вариант выбирается в момент отправки по mc-status: отказ от писем / `marketing=false` — ничего; claimed или booked — A4g; иначе — напоминание о дедлайне (после дедлайна − 30 мин — пропуск).
+- **Регистрация** (`/mc/spot/registered`): повтор того же события (повтор формы, вторая почта пары) — данные первой регистрации, время последней в `last_reg_at` (новый d0 и цепочка — в правиле 4); ответ содержит `lastDmAt` — ISO последнего отправленного DM (A1i/A3/A4) или `null`: Spot ставит d0 не раньше lastDmAt + 30 мин. Повторный визит: прошлая регистрация хранится в `prev_*` (её письма — в правиле 4).
+- **Действие человека** (скан в тот же день, нажатие, сообщение) пересчитывает запланированные A3/A4 и пропущенные из-за времени/окна (правила 2 и 3 сдвинулись).
+- **REC**: через 90 мин после скана/нажатия (`MC_SPOT_RECOVER_MIN`), если `/mc/spot/registered` не пришёл, — mc-status; регистрация этого визита (`regAt` > скан − 10 мин) → восстановление (с `emailOptOut`, `marketing`, `giftDeadline`) и план A3/A4; mc-status недоступен — повтор через 10 мин (`MC_SPOT_STATUS_RETRY_MIN`), пока открыто окно.
+- `marketing=false` (без отказа от писем) — в директе подарка нет, как и в d0. `repliedA4` — гости, написавшие в течение `MC_SPOT_REPLIED_HOURS` (24) ч после фактической отправки A4/A4g. Сторис гостя Spot: при таймауте Spot один повтор; второй таймаут — Telegram «award manually — CHECK Wix Loyalty first (Spot may have awarded)».
+- STOP — навсегда (в том числе до первого скана); передача Владу отменяет A3/A4; новый визит в другой день отменяет A3/A4 прошлого события; ключи: A1i/REC — на визит, A3/A4 — на событие. Просроченный A1i (> 30 мин) не досылается.
+
+**Раунд 16.** Пара (повтор того же события): согласия второй почты не сливаются с первой — `email_opt_out`/`marketing` остаются от первой регистрации (как имя и ссылки), согласия второй — в `last_opt`/`last_marketing` только для оценки её писем (e2) в правиле 4; `prev_*` при повторном визите — от первой регистрации прошлого события. При отправке A3/A4 подарок, A4/A4g, имя, `giftDeadline`, `giftUrl`, `offerUrl` берутся из mc-status (Spot отвечает по владельцу mc: `emailOptOut`, `marketing`, `unsub`, `name`, …), если поле есть, иначе — сохранённые. В правиле 4 «другие сообщения» — и наши обычные исходящие в чат (таблица `messages`, `dir='out'`, `source ≠ 'spot'`: ответы ИИ, черновики Влада, сторис, коины, приветствие). `bot_off` в ManyChat (Влад ведёт диалог сам) отменяет A1i, A3, A4/A4g — как передача Владу.
+
+**Удалены в раунде 15** (частные минимумы прошлых раундов; если остались в Railway — ни на что не влияют): `MC_SPOT_INTRO_GAP_MIN`, `MC_SPOT_A3_MIN_HOURS`, `MC_SPOT_A3_FRI_MIN`, `MC_SPOT_A3_AFTER_IN_MIN`, `MC_SPOT_A3_AFTER_VISIT_MIN`, `MC_SPOT_A4_END_MARGIN_MIN`, `MC_SPOT_A4G_BEFORE_END_MIN`, `MC_SPOT_GAP_HOURS`, `MC_SPOT_MSG_GAP_HOURS`, `MC_SPOT_E1_A3`, `MC_SPOT_E1_GAP_MIN`, `MC_SPOT_E1_LAST_MIN`, `MC_SPOT_CHAIN_GAP_MIN`, `MC_SPOT_WINDOW_SAFETY_MIN`. Удалены правила: «письмо + 45 мин», «день e1 ≥ 12:00», «последняя попытка e1 + 60 мин», «3 ч между сообщениями / A3 и A4», «визит + 1 ч», «A3 ≥ T_reg + 1 ч / пт + 35 мин», «A1i у нажавшего — после REC», отдельные ветки пары и повторного нажатия, границы дня в meta задания. Новые: `MC_SPOT_INTRO_FOR`, `MC_SPOT_GAP_MIN` (30); `MC_SPOT_WINDOW_MARGIN_MIN` теперь 15 (было 30).
+- В истории чата все серверные сообщения — исходящие (`source='spot'`). Иврит: строка с латинским именем начинается с U+200F; первая буква имени — заглавная (кроме иврита).
+
+**Воронка B (раунд 8).** `/mc/follow` → B1 со ссылкой регистрации и кодом IG25; `skip: true` — гостю Spot (скан < 7 дней; подавление запоминается — kv `mcwelcome_suppressed:`, повторная подписка и после 7 дней без B1) и при повторной подписке. Почту не спрашиваем, коины за подписку, B2, B3 и метка Wix «Source: Instagram follow» удалены. Сторис гостя Spot начисляет Spot (`/api/spot/mc-story`), остальные — как раньше (см. «Бонусы Instagram»).
+
+**Не сделано / решения.** Quick reply «כן 🙂» не делался (для Instagram ManyChat не поддерживает `dynamic_block_callback`). `claimed: null` → A3 со строкой подарка. DATE галереи = локальная дата `closesAt − 1 мин`; `{name}` — первое слово. Брони Wix сервис сам не ищет — только `booked` из mc-status.
+
+**Переменные.** `MC_SPOT`, `SPOT_URL`, `MC_SPOT_INTRO_MIN`, `MC_SPOT_INTRO_URL`, `MC_SPOT_INTRO_FOR`, `MC_SPOT_GIFT_HOURS`, `MC_SPOT_A3_HOURS`, `MC_SPOT_A4_BEFORE_DEADLINE_MIN`, `MC_SPOT_A4_DEADLINE_MARGIN_MIN`, `MC_SPOT_HOURS`, `MC_SPOT_VISIT_HOURS`, `MC_SPOT_WINDOW_MARGIN_MIN`, `MC_SPOT_GAP_MIN`, `MC_SPOT_CHAIN_SHABBAT`, `MC_SPOT_CHAIN_BATCH_MIN`, `MC_SPOT_RECOVER_MIN`, `MC_SPOT_IG_DAYS`, `MC_SPOT_STATUS_RETRY_MIN`, `MC_SPOT_REPLIED_HOURS`, `MC_FOLLOW_PROMO` (IG25). `/health` → `mcSpot: { mode, statusApi, introUrl, introFor, last30d: { scans, clicks, registered, repliedA4, stopped, jobs } }`.
 
 ## Смена провайдера
 

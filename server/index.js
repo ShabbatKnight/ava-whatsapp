@@ -19,11 +19,13 @@ const ai = createAi({ apiKey: cfg.AI_KEY, model: cfg.AI_MODEL, getRules: () => (
 const learner = createLearner({ apiKey: cfg.AI_KEY, model: cfg.AI_MODEL });
 const { createManychat } = require('./manychat');
 const manychat = createManychat({ apiToken: cfg.MC.apiToken, base: cfg.MC.base });
-const service = createService({ cfg, store, provider, wix, notifier, ai, manychat, learner });
+const { createLoyalty } = require('./loyalty');
+const loyalty = createLoyalty({ ...cfg.WIX, appId: cfg.MC.coins.appId });
+const service = createService({ cfg, store, provider, wix, notifier, ai, manychat, learner, loyalty });
 const app = createApp({ cfg, service, store, provider });
 
 app.listen(cfg.PORT, () => {
-  console.log(`[wa] ava-whatsapp ${cfg.VERSION} :${cfg.PORT} режим=${cfg.MODE} виды=${cfg.KINDS.join(',') || '—'} провайдер=${provider.name} ИИ=${cfg.AI}${ai.configured() ? '' : '(без ключа)'} ManyChat=${cfg.MC.AI}${manychat.configured() ? '' : '(без токена)'} обучение=${cfg.LEARN ? 'on' : 'off'} telegram=${notifier.configured() ? 'да' : 'нет'}${provider.configured() ? '' : ' (ключи не заданы)'}`);
+  console.log(`[wa] ava-whatsapp ${cfg.VERSION} :${cfg.PORT} режим=${cfg.MODE} виды=${cfg.KINDS.join(',') || '—'} провайдер=${provider.name} ИИ=${cfg.AI}${ai.configured() ? '' : '(без ключа)'} ManyChat=${cfg.MC.AI} коины=${cfg.MC.coins.mode} spot=${cfg.MC.spot.mode}${manychat.configured() ? '' : '(без токена)'} обучение=${cfg.LEARN ? 'on' : 'off'} telegram=${notifier.configured() ? 'да' : 'нет'}${provider.configured() ? '' : ' (ключи не заданы)'}`);
 });
 
 // Планировщик: очередь — каждые 30 с; ночная сверка — раз в день после WA_RECONCILE_AT (04:50 по Израилю)
@@ -31,6 +33,7 @@ setInterval(async () => {
   try {
     await service.processDue();
     await service.processAiDue();
+    await service.processSpotDue(); // воронка Spot (A1n, A2n, A3, A4) и B3
     if (cfg.MODE !== 'off' && cfg.KINDS.includes('reminder') && service.reconcileDue()) await service.reconcile();
   } catch (e) { console.error('[wa] планировщик:', e.message); }
 }, 30e3);

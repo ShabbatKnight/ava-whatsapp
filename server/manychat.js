@@ -24,7 +24,7 @@ function clean(v, max = 200) {
 function parseInbound(body) {
   if (!body || typeof body !== 'object') return null;
   const id = clean(body.subscriber_id ?? body.contact_id ?? body.user_id ?? body.id, 30);
-  if (!/^\d{1,25}$/.test(id)) return null;
+  if (!/^\d{1,20}$/.test(id)) return null; // как validMc в mcSpot.js
   const ch = clean(body.channel, 20).toLowerCase();
   const channel = ch.startsWith('fb') || ch.startsWith('facebook') || ch === 'messenger' ? 'facebook' : 'instagram';
   const text = clean(body.text, 2000) || clean(body.last_input_text, 2000);
@@ -44,7 +44,13 @@ function parseInbound(body) {
   };
 }
 
-const CHANNEL_LABEL = { instagram: 'Instagram', facebook: 'Messenger' };
+// подпись кнопки ≤ 20 символов (по графемам: эмодзи — один символ)
+function cap20(s) {
+  const g = [...new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(String(s))].map((x) => x.segment);
+  return g.length <= 20 ? String(s) : g.slice(0, 20).join('').trim();
+}
+
+const CHANNEL_LABEL ={ instagram: 'Instagram', facebook: 'Messenger' };
 
 // Правила канала для модели — идут в «Данные из системы» (некэшируемая часть промпта). Общие для сервиса и /admin/eval.
 function mcRules(label, who) {
@@ -97,11 +103,24 @@ function createManychat({ apiToken, base = 'https://api.manychat.com', timeoutMs
     return call('/fb/sending/sendContent', { subscriber_id: subId(id), data: { version: 'v2', content } });
   }
 
+  // Текст + до 3 URL-кнопок (воронка Spot). Dynamic Block v2: у сообщения type text поле buttons [{type:'url', caption, url}]
+  // (manychat.github.io/dynamic_block_docs — для Instagram допустимы url/flow/node с текстом). Ограничения Meta (Button Template):
+  // 1–3 кнопки, текст ≤ 640 знаков; подпись кнопки — ≤ 20 (спецификация AVA).
+  async function sendCard(id, channel, text, buttons = []) {
+    const btns = buttons.filter((b) => b && b.caption && /^https:\/\//.test(b.url || '')).slice(0, 3)
+      .map((b) => ({ type: 'url', caption: cap20(b.caption), url: String(b.url) }));
+    const msg = { type: 'text', text: String(text).slice(0, 640) };
+    if (btns.length) msg.buttons = btns;
+    const content = { messages: [msg], actions: [], quick_replies: [] };
+    if (channel === 'instagram') content.type = 'instagram';
+    return call('/fb/sending/sendContent', { subscriber_id: subId(id), data: { version: 'v2', content } });
+  }
+
   async function addTag(id, tagName) {
     return call('/fb/subscriber/addTagByName', { subscriber_id: subId(id), tag_name: tagName });
   }
 
-  return { configured, sendText, addTag };
+  return { configured, sendText, sendCard, addTag };
 }
 
-module.exports = { createManychat, parseInbound, isMcKey, mcKey, mcId, mcRules, CHANNEL_LABEL, clean };
+module.exports = { createManychat, parseInbound, isMcKey, mcKey, mcId, mcRules, CHANNEL_LABEL, clean, cap20 };

@@ -73,6 +73,45 @@ function loadConfig(env = process.env) {
       handoffTag: env.MC_HANDOFF_TAG || '',            // напр. «Нужен Влад»: при передаче ставим тег в ManyChat (тег должен существовать)
       handoffSilence: String(env.MC_HANDOFF_SILENCE || 'on') !== 'off', // после передачи бот молчит HUMAN_SILENCE_HOURS
       dupSec: Number(env.MC_DUP_SEC || 600),           // тот же текст от того же контакта за N с — повтор (ретрай/эхо ManyChat), не отвечаем
+      // Бонусы Instagram: приветствие подписчику (/mc/follow), отметка в сторис (/mc/story), email → Wix Loyalty.
+      // MC_COINS=on — начислять; иначе (по умолчанию off) ничего не начисляется, Владу уходит «начислить вручную».
+      // Суммы — как в CoinRules (social 5, signup 20); при изменении CoinRules поменять и здесь.
+      coins: {
+        mode: String(env.MC_COINS || 'off').toLowerCase() === 'on' ? 'on' : 'off',
+        followAmount: Number(env.MC_FOLLOW_COINS || 5),
+        storyAmount: Number(env.MC_STORY_COINS || 5),
+        signupAmount: Number(env.MC_SIGNUP_COINS || 20),
+        followPromo: String(env.MC_FOLLOW_PROMO || 'IG25').trim(), // B1: код коинов в ссылке регистрации (CMS PromoOffers, как SPOT50)
+        storyDays: Number(env.MC_STORY_DAYS || 30),        // сторис: не чаще раза в N дней на человека (Instagram-аккаунт и email)
+        pendingDays: Number(env.MC_PENDING_DAYS || 14),    // сколько ждать email после приветствия / сторис
+        signupPath: env.MC_SIGNUP_PATH || '/account/my-account',
+        rewardsPath: env.MC_REWARDS_PATH || '/account/my-rewards',
+        appId: env.MC_LOYALTY_APP_ID || '553c79f3-5625-4f38-b14b-ef7c0d1e87df', // как в галереях («начислено вручную»)
+      },
+      // Воронка A «гость Spot через Instagram» (спецификация 2.12.2026): /mc/spot/scan, /mc/spot/click, /mc/spot/registered.
+      // off (по умолчанию) — входы отвечают 200 и ничего не делают; dry — всё считается и пишется в журнал, но не отправляется; on — работает.
+      spot: {
+        mode: (() => { const v = String(env.MC_SPOT || 'off').toLowerCase(); return ['off', 'dry', 'on'].includes(v) ? v : 'off'; })(),
+        url: String(env.SPOT_URL || '').replace(/\/$/, ''),          // ava-spot-server: GET /api/spot/mc-status (Bearer WA_INTERNAL_TOKEN)
+        introMin: Number(env.MC_SPOT_INTRO_MIN || 60),             // A1i «знакомство»: скан + 60 мин, раз на визит, в день визита 09:00–22:00
+        introUrl: String(env.MC_SPOT_INTRO_URL ?? 'https://www.instagram.com/reel/DdUUeIlAeRx/').trim(), // ссылка в тексте A1i (рилс студии); пустая — A1i не планируется
+        introFor: String(env.MC_SPOT_INTRO_FOR || 'unregistered').toLowerCase() === 'all' ? 'all' : 'unregistered', // A1i только незарегистрированным (раздел 20)
+        giftHours: Number(env.MC_SPOT_GIFT_HOURS || 24),           // подарок ₪50 гостю из Instagram действует 24 ч от регистрации (если Spot не прислал giftDeadline)
+        a3Hours: Number(env.MC_SPOT_A3_HOURS || 4),                // A3: желаемо T_reg + 4 ч
+        recoverMin: Number(env.MC_SPOT_RECOVER_MIN || 90),         // проверка регистрации через mc-status, если /registered не пришёл
+        a4BeforeDeadlineMin: Number(env.MC_SPOT_A4_BEFORE_DEADLINE_MIN || 75), // A4: желаемо дедлайн − 75 мин
+        a4DeadlineMarginMin: Number(env.MC_SPOT_A4_DEADLINE_MARGIN_MIN || 30), // A4 не позже дедлайн − 30 мин
+        // пять правил времени (раздел 20):
+        hours: env.MC_SPOT_HOURS || '10:00-20:00',                 // 1) часы A3/A4/A4g
+        visitHours: env.MC_SPOT_VISIT_HOURS || '09:00-22:00',      // 1) часы A1i (только день визита)
+        marginMin: Number(env.MC_SPOT_WINDOW_MARGIN_MIN || 15),    // 2) окно = последнее действие + 24 ч − 15 мин
+        gapMin: Number(env.MC_SPOT_GAP_MIN || 30),                 // 3) ≥ 30 мин после действия человека; 4) ≥ 30 мин к любому другому сообщению
+        chainShabbat: String(env.MC_SPOT_CHAIN_SHABBAT || 'off').toLowerCase() === 'on', // 4) оценка писем Spot: учитывать шаббат (у Spot SPOT_CHAIN_SHABBAT=off)
+        chainBatchMin: Number(env.MC_SPOT_CHAIN_BATCH_MIN || 15),  // 4) письма цепочки Spot уходят пачками — запас 15 мин
+        igDays: Number(env.MC_SPOT_IG_DAYS || 7),                  // spot_ig: подавление приветствия /mc/follow
+        statusRetryMin: Number(env.MC_SPOT_STATUS_RETRY_MIN || 10), // mc-status не ответил — повтор через N мин (пока открыто окно)
+        repliedWindowHours: Number(env.MC_SPOT_REPLIED_HOURS || 24), // repliedA4: сообщение гостя в течение N ч после отправки A4/A4g
+      },
     },
 
     PROVIDER: env.WA_PROVIDER || 'telnyx',
