@@ -493,7 +493,7 @@ test('маршруты: ключи, 400 на неверный mc, /health mcSpot
   const j = await ok.json();
   assert.equal(j.ok, true); assert.equal(j.A3.status, 'scheduled'); assert.equal(j.deadline, '2026-12-07T09:00:00.000Z');
   const h = await (await fetch(`${base}/health`)).json();
-  assert.equal(h.version, '0.8.1'); assert.equal(h.mcSpot.mode, 'on'); assert.equal(h.mcSpot.introUrl, true);
+  assert.equal(h.version, '0.8.2'); assert.equal(h.mcSpot.mode, 'on'); assert.equal(h.mcSpot.introUrl, true);
   assert.equal(h.mcSpot.last30d.scans, 1); assert.equal(h.mcSpot.last30d.registered, 1); assert.equal(h.mcSpot.last30d.jobs.A1i.cancelled, 1, 'зарегистрирован — A1i отменён'); assert.equal(h.mcSpot.introFor, 'unregistered');
   srv.close();
 });

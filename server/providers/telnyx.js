@@ -106,7 +106,7 @@ function createTelnyx(c, deps = {}) {
       if (evt === 'message.received') {
         const bt = p.body?.type;
         return [{ ...base, type: 'inbound', phone: p.from?.phone_number || null, text, messageId: p.id || null,
-          subtype: bt === 'edit' || bt === 'revoke' ? bt : null, errors: p.errors || [] }];
+          subtype: bt === 'edit' || bt === 'revoke' ? bt : null, button: bt === 'button' || bt === 'interactive', errors: p.errors || [] }];
       }
       if (evt === 'message.echo') {
         return [{ ...base, type: 'echo', phone: toList[0]?.phone_number || null, text, messageId: p.id || null, errors: [] }];

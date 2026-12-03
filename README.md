@@ -371,7 +371,16 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 
 **Не сделано / решения.** Quick reply «כן 🙂» не делался (для Instagram ManyChat не поддерживает `dynamic_block_callback`). `claimed: null` → A3 со строкой подарка. DATE галереи = локальная дата `closesAt − 1 мин`; `{name}` — первое слово. Брони Wix сервис сам не ищет — только `booked` из mc-status.
 
-**Переменные.** `MC_SPOT`, `MC_SPOT_CONFIRM`, `MC_SPOT_CONFIRM_STALE_MIN`, `SPOT_URL`, `MC_SPOT_INTRO_MIN`, `MC_SPOT_INTRO_URL`, `MC_SPOT_INTRO_FOR`, `MC_SPOT_GIFT_HOURS`, `MC_SPOT_A3_HOURS`, `MC_SPOT_A4_BEFORE_DEADLINE_MIN`, `MC_SPOT_A4_DEADLINE_MARGIN_MIN`, `MC_SPOT_HOURS`, `MC_SPOT_VISIT_HOURS`, `MC_SPOT_WINDOW_MARGIN_MIN`, `MC_SPOT_GAP_MIN`, `MC_SPOT_CHAIN_SHABBAT`, `MC_SPOT_CHAIN_BATCH_MIN`, `MC_SPOT_RECOVER_MIN`, `MC_SPOT_IG_DAYS`, `MC_SPOT_STATUS_RETRY_MIN`, `MC_SPOT_REPLIED_HOURS`, `MC_FOLLOW_PROMO` (IG25). `/health` → `mcSpot: { mode, confirm, statusApi, introUrl, introFor, last30d: { scans, clicks, registered, repliedA4, stopped, jobs } }`.
+**Переменные.** `MC_SPOT`, `MC_SPOT_CONFIRM`, `SPOT_LEAD_REPORT`, `MC_SPOT_CONFIRM_STALE_MIN`, `SPOT_URL`, `MC_SPOT_INTRO_MIN`, `MC_SPOT_INTRO_URL`, `MC_SPOT_INTRO_FOR`, `MC_SPOT_GIFT_HOURS`, `MC_SPOT_A3_HOURS`, `MC_SPOT_A4_BEFORE_DEADLINE_MIN`, `MC_SPOT_A4_DEADLINE_MARGIN_MIN`, `MC_SPOT_HOURS`, `MC_SPOT_VISIT_HOURS`, `MC_SPOT_WINDOW_MARGIN_MIN`, `MC_SPOT_GAP_MIN`, `MC_SPOT_CHAIN_SHABBAT`, `MC_SPOT_CHAIN_BATCH_MIN`, `MC_SPOT_RECOVER_MIN`, `MC_SPOT_IG_DAYS`, `MC_SPOT_STATUS_RETRY_MIN`, `MC_SPOT_REPLIED_HOURS`, `MC_FOLLOW_PROMO` (IG25). `/health` → `mcSpot: { mode, confirm, statusApi, introUrl, introFor, last30d: { scans, clicks, registered, repliedA4, stopped, jobs } }`.
+
+## «Сам написал» → метка «Ads: Lead» в Spot (0.8.2)
+
+Решение Влада 3.12: гостей Spot, которые сами написали нам, Spot метит в Wix «Ads: Lead» (аудитория для рекламы). ava-whatsapp только сообщает (`server/leadReport.js`, таблица `lead_reports`).
+- **Когда:** входящее сообщение человека — в директе через ManyChat (`/mc/inbound`: вопросы, диалог с ИИ, ответ на A4, почта для сторис и т. п.) или в WhatsApp (вебхук провайдера). Не сообщаем: STOP / стоп-слово, пустой текст, ответ кнопкой шаблона (`body.type` button / interactive), правка / удаление, повтор того же текста за `MC_DUP_SEC`. Отметка в сторис (`/mc/story`) — не сообщение, не сообщаем.
+- **Вызов:** `POST ${SPOT_URL}/api/spot/lead`, `Authorization: Bearer WA_INTERNAL_TOKEN`, тело `{ channel: 'ig', mc, at, email? }` или `{ channel: 'wa', phone (E.164), at }`; `email` — если известен (почта, присланная в директ для сторис). Ответ `200 { ok, matched }`.
+- **Один вызов на человека в сутки** (день по Израилю, отдельно по каналу): ключ `lead:<ig|wa>:<mc|phone>:<YYYY-MM-DD>`. Фоном — ответ человеку не ждёт.
+- **Повторы:** сеть / таймаут 5 с / 5xx / 408 / 429 — раз в 5 мин, не дольше 2 ч (как очередь уведомлений Spot), затем `failed`. Прочие 4xx, в том числе 404 до деплоя эндпоинта в Spot, — в лог, без повторов (`rejected`).
+- **Переключатель** `SPOT_LEAD_REPORT=off|on` (по умолчанию off; при off ничего не пишется). Нужны `SPOT_URL` и `WA_INTERNAL_TOKEN`. `/health` → `leadReport: { mode, configured, last30d: { ig|wa: { matched, unmatched, rejected, failed, pending } } }`.
 
 ## Смена провайдера
 

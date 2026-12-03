@@ -92,6 +92,14 @@ CREATE TABLE IF NOT EXISTS mc_jobs (
 );
 CREATE INDEX IF NOT EXISTS mc_jobs_due ON mc_jobs(status, send_at);
 CREATE INDEX IF NOT EXISTS mc_jobs_mc ON mc_jobs(mc);
+-- 0.8.2: «человек сам написал» → ava-spot-server POST /api/spot/lead (метка Wix «Ads: Lead» ставит Spot).
+-- key UNIQUE lead:<channel>:<mc|phone>:<день по Израилю> — один вызов на человека в сутки.
+-- status: pending | sending | matched | unmatched | rejected (4xx, без повторов) | failed (повторы кончились)
+CREATE TABLE IF NOT EXISTS lead_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE NOT NULL, channel TEXT NOT NULL, who TEXT NOT NULL, body TEXT NOT NULL,
+  status TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS lead_reports_due ON lead_reports(status, next_at);
 CREATE TABLE IF NOT EXISTS links (
   code TEXT PRIMARY KEY, booking_id TEXT NOT NULL, lang TEXT NOT NULL, created_at TEXT NOT NULL,
   clicks INTEGER DEFAULT 0, last_click_at TEXT, last_target TEXT
@@ -234,6 +242,15 @@ CREATE TABLE IF NOT EXISTS links (
     jobLastDm: db.prepare("SELECT MAX(sent_at) at FROM mc_jobs WHERE mc=? AND step IN ('A1i','A3','A4') AND status='sent'"),
     jobCounts: db.prepare('SELECT step, status, COUNT(*) n FROM mc_jobs WHERE created_at>=? GROUP BY step, status'),
     jobsStuck: db.prepare("SELECT * FROM mc_jobs WHERE status='sending' AND updated_at<?"),
+    leadAdd: db.prepare(`INSERT OR IGNORE INTO lead_reports (key,channel,who,body,status,next_at,created_at,updated_at)
+      VALUES (@key,@channel,@who,@body,'pending',@now,@now,@now)`),
+    leadGet: db.prepare('SELECT * FROM lead_reports WHERE key=?'),
+    leadClaim: db.prepare("UPDATE lead_reports SET status='sending', tries=tries+1, updated_at=? WHERE id=? AND status='pending'"),
+    leadDone: db.prepare('UPDATE lead_reports SET status=?, error=?, next_at=NULL, updated_at=? WHERE id=?'),
+    leadRetry: db.prepare("UPDATE lead_reports SET status='pending', error=?, next_at=?, updated_at=? WHERE id=?"),
+    leadDue: db.prepare("SELECT * FROM lead_reports WHERE status='pending' AND next_at<=? ORDER BY id LIMIT 50"),
+    leadStuck: db.prepare("SELECT * FROM lead_reports WHERE status='sending' AND updated_at<?"),
+    leadCounts: db.prepare('SELECT channel, status, COUNT(*) n FROM lead_reports WHERE created_at>=? GROUP BY channel, status'),
     linkAdd: db.prepare('INSERT OR IGNORE INTO links (code,booking_id,lang,created_at) VALUES (?,?,?,?)'),
     linkGet: db.prepare('SELECT * FROM links WHERE code=?'),
     linkClick: db.prepare('UPDATE links SET clicks=clicks+1, last_click_at=?, last_target=? WHERE code=?'),
