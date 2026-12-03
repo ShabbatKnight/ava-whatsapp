@@ -92,6 +92,10 @@ function loadConfig(env = process.env) {
       // off (по умолчанию) — входы отвечают 200 и ничего не делают; dry — всё считается и пишется в журнал, но не отправляется; on — работает.
       spot: {
         mode: (() => { const v = String(env.MC_SPOT || 'off').toLowerCase(); return ['off', 'dry', 'on'].includes(v) ? v : 'off'; })(),
+        // A2r «вы зарегистрированы» (0.8.1): мгновенный ответ со ссылкой на галерею после формы Spot. Свой переключатель,
+        // независимый от MC_SPOT: off (по умолчанию) | dry | on. Работает только при MC_SPOT=dry|on (при off вход /registered ничего не делает).
+        confirm: (() => { const v = String(env.MC_SPOT_CONFIRM || 'off').toLowerCase(); return ['off', 'dry', 'on'].includes(v) ? v : 'off'; })(),
+        confirmStaleMin: Number(env.MC_SPOT_CONFIRM_STALE_MIN || 30), // A2r не отправлен за N мин (рестарт, пауза) — уже не «мгновенный», пропуск
         url: String(env.SPOT_URL || '').replace(/\/$/, ''),          // ava-spot-server: GET /api/spot/mc-status (Bearer WA_INTERNAL_TOKEN)
         introMin: Number(env.MC_SPOT_INTRO_MIN || 60),             // A1i «знакомство»: скан + 60 мин, раз на визит, в день визита 09:00–22:00
         introUrl: String(env.MC_SPOT_INTRO_URL ?? 'https://www.instagram.com/reel/DdUUeIlAeRx/').trim(), // ссылка в тексте A1i (рилс студии); пустая — A1i не планируется

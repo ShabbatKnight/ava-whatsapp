@@ -493,7 +493,7 @@ test('маршруты: ключи, 400 на неверный mc, /health mcSpot
   const j = await ok.json();
   assert.equal(j.ok, true); assert.equal(j.A3.status, 'scheduled'); assert.equal(j.deadline, '2026-12-07T09:00:00.000Z');
   const h = await (await fetch(`${base}/health`)).json();
-  assert.equal(h.version, '0.8.0'); assert.equal(h.mcSpot.mode, 'on'); assert.equal(h.mcSpot.introUrl, true);
+  assert.equal(h.version, '0.8.1'); assert.equal(h.mcSpot.mode, 'on'); assert.equal(h.mcSpot.introUrl, true);
   assert.equal(h.mcSpot.last30d.scans, 1); assert.equal(h.mcSpot.last30d.registered, 1); assert.equal(h.mcSpot.last30d.jobs.A1i.cancelled, 1, 'зарегистрирован — A1i отменён'); assert.equal(h.mcSpot.introFor, 'unregistered');
   srv.close();
 });
@@ -978,7 +978,8 @@ async function simulate(scanMs, delayMin, env = {}) {
     const t = next ? Z(next) : Infinity;
     if (!regDone && regMs <= t) {
       s.now.set(iso0(Math.max(regMs, s.now())));
-      lastDmAt = s.service.handleSpotRegistered(reg({ eventId: `${ymdIL(scanMs)}-cafe`, regAt: iso0(regMs), closesAt })).json.lastDmAt;
+      const rr = s.service.handleSpotRegistered(reg({ eventId: `${ymdIL(scanMs)}-cafe`, regAt: iso0(regMs), closesAt }));
+      lastDmAt = rr.json.lastDmAt; if (rr.done) await rr.done; // A2r (MC_SPOT_CONFIRM=on) — сразу
       regDone = true; continue;
     }
     if (!Number.isFinite(t)) break;
@@ -995,7 +996,7 @@ function checkFiveRules(r) {
   const actions = [r.scanMs, r.clickMs];
   const others = [];
   if (r.regMs != null) {
-    const dmBefore = r.sent.filter((x) => x.at <= r.regMs).map((x) => x.at);
+    const dmBefore = r.sent.filter((x) => x.at <= r.regMs && x.step !== 'A2r').map((x) => x.at); // A2r d0 не сдвигает
     const d0 = Math.max(r.regMs + 5 * M, dmBefore.length ? Math.max(...dmBefore) + 30 * M : 0);
     others.push(['d0', d0, d0]);
     const c = spotChainTimes({ regMs: r.regMs, eventDay: r.ymdIL(r.scanMs), closesAt: r.closesAt, tz: 'Asia/Jerusalem' });
@@ -1004,11 +1005,18 @@ function checkFiveRules(r) {
   for (const x of r.sent) {
     const tag = `${x.step} ${iso0(x.at)}`;
     const lm = local(x.at);
+    if (x.step === 'A2r') { // мгновенный ответ: только окно 24 ч (правило 2) и «сразу после регистрации»
+      const last = Math.max(...actions.filter((a) => a <= x.at));
+      if (x.at > last + 24 * H - 5 * M) errs.push(`${tag}: 2) окно`);
+      if (r.regMs == null || x.at < r.regMs || x.at > r.regMs + M) errs.push(`${tag}: не сразу после регистрации`);
+      continue;
+    }
     if (x.step === 'A1i') { if (lm < 9 * 60 || lm >= 22 * 60 || r.ymdIL(x.at) !== r.ymdIL(r.scanMs)) errs.push(`${tag}: 1) часы/день визита`); } else if (lm < 10 * 60 || lm >= 20 * 60) errs.push(`${tag}: 1) часы`);
     const last = Math.max(...actions.filter((a) => a <= x.at));
     if (x.at > last + 24 * H - 15 * M) errs.push(`${tag}: 2) окно`);
     if (x.at < last + 30 * M) errs.push(`${tag}: 3) < 30 мин после действия`);
-    for (const y of r.sent) if (y !== x && Math.abs(y.at - x.at) < 30 * M) errs.push(`${tag}: 4) рядом ${y.step}`);
+    // в том числе A2r, уже отправленный к этому моменту (A2r позже — мгновенный ответ, правило 4 к нему не применяется)
+    for (const y of r.sent) if (y !== x && !(y.step === 'A2r' && y.at > x.at) && Math.abs(y.at - x.at) < 30 * M) errs.push(`${tag}: 4) рядом ${y.step}`);
     for (const [k, a, b] of others) if (x.at > a - 30 * M && x.at < b + 30 * M) errs.push(`${tag}: 4) рядом ${k} ${iso0(a)}`);
   }
   const a3 = r.sent.find((x) => x.step === 'A3'); const a4 = r.sent.find((x) => x.step === 'A4');
@@ -1120,4 +1128,196 @@ test('Р16-4: при отправке имя, дедлайн и ссылки —
   await at(u, '2026-12-06T14:00:00Z');
   const c2 = u.MC.sends().at(-1).data.content.messages[0];
   assert.match(c2.text, /^‏?Dana, /); assert.match(c2.buttons[1].url, /t=tok1/);
+});
+
+// ---------- 0.8.1: A2r «вы зарегистрированы» + ссылка на галерею (MC_SPOT_CONFIRM) ----------
+const A2R_RE = /^נרשמתם! 🎉[\s\S]*\nYou're in! 🎉 Your photos will appear in the gallery right after you shoot 👇$/;
+const a2rSends = (s) => s.MC.sends().filter((b) => /^נרשמתם!/.test(b.data.content.messages[0].text));
+const a2rJobs = (s) => s.store.db.prepare("SELECT * FROM mc_jobs WHERE mc=? AND step='A2r' ORDER BY id").all(ID);
+async function regNow(s, o = {}) { const r = s.service.handleSpotRegistered(reg(o)); if (r.done) await r.done; return r; }
+
+test('A2r: сразу после регистрации — один раз на (mc, событие); текст, кнопка ≤ 20 → galleryUrl + c=dm-a2r; повтор уведомления — без второго', async () => {
+  const s = setup({ MC_SPOT_CONFIRM: 'on' }, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m()); s.now.set('2026-12-06T09:02:00Z'); s.service.handleSpotClick(m());
+  s.now.set('2026-12-06T09:05:00Z');
+  const r = await regNow(s, { regAt: '2026-12-06T09:05:00Z' });
+  assert.equal(r.status, 200); assert.equal(r.json.A3.status, 'scheduled');
+  const sent = a2rSends(s);
+  assert.equal(sent.length, 1);
+  const card = sent[0].data.content.messages[0];
+  assert.match(card.text, A2R_RE);
+  assert.equal(card.buttons.length, 1); assert.equal(card.buttons[0].caption, 'לגלריה שלי 📸');
+  assert.ok([...new Intl.Segmenter().segment(card.buttons[0].caption)].length <= 20);
+  const u = new URL(card.buttons[0].url);
+  assert.equal(u.searchParams.get('t'), 'tok1'); assert.equal(u.searchParams.get('c'), 'dm-a2r');
+  const j = a2rJobs(s)[0];
+  assert.equal(j.status, 'sent'); assert.equal(j.key, `spot:${ID}:ev-0612:A2r:tok1`); assert.equal(j.sent_at, '2026-12-06T09:05:00.000Z');
+  // Spot повторил уведомление (очередь повторов) — A2r не повторяется
+  s.now.set('2026-12-06T09:10:00Z'); const r2 = await regNow(s, { regAt: '2026-12-06T09:05:00Z' });
+  assert.equal(r2.json.duplicate, true); assert.equal(r2.done, null);
+  assert.equal(a2rSends(s).length, 1); assert.equal(a2rJobs(s).length, 1);
+  // A3/A4 потом идут как обычно, A2r для них — «другое сообщение» (правило 4)
+  const kinds = s.service.spotInspect().messages(ID, 'A3', job(s, 'A3').id).map((x) => x[2]);
+  assert.ok(kinds.includes('A2r'));
+  await at(s, '2026-12-06T13:05:00Z');
+  assert.equal(job(s, 'A3').status, 'sent'); assert.equal(s.MC.sends().length, 2);
+});
+
+test('A2r: пара — у каждой регистрации свой galleryUrl и своё сообщение; повтор второй — без второго', async () => {
+  const s = setup({ MC_SPOT_CONFIRM: 'on' }, '2026-12-06T09:00:00Z');
+  await (await visitAt(s, '2026-12-06T09:00:00Z', '2026-12-06T09:02:00Z', '2026-12-06T09:05:00Z')).done;
+  s.now.set('2026-12-06T09:07:00Z');
+  await regNow(s, { name: 'Rina', regAt: '2026-12-06T09:07:00Z', galleryUrl: 'https://spot.anivea.com/spot/go/ev-0612/gallery?t=tok2&lang=he' });
+  const urls = a2rSends(s).map((b) => new URL(b.data.content.messages[0].buttons[0].url).searchParams.get('t'));
+  assert.deepEqual(urls, ['tok1', 'tok2']);
+  s.now.set('2026-12-06T09:12:00Z');
+  await regNow(s, { name: 'Rina', regAt: '2026-12-06T09:07:00Z', galleryUrl: 'https://spot.anivea.com/spot/go/ev-0612/gallery?t=tok2&lang=he' });
+  assert.equal(a2rSends(s).length, 2);
+  // новый визит / другое событие — снова A2r
+  s.now.set('2026-12-11T08:00:00Z'); s.service.handleSpotScan(m());
+  s.now.set('2026-12-11T08:05:00Z');
+  await regNow(s, { eventId: 'ev-1112', regAt: '2026-12-11T08:05:00Z', closesAt: '2026-12-18T22:00:00Z', galleryUrl: 'https://spot.anivea.com/spot/go/ev-1112/gallery?t=tok1' });
+  assert.equal(a2rSends(s).length, 3); assert.equal(a2rJobs(s).at(-1).key, `spot:${ID}:ev-1112:A2r:tok1`);
+});
+
+test('A2r: уведомление потерялось → регистрация найдена опросом mc-status (REC) → A2r со ссылкой из mc-status, один раз', async () => {
+  const s = setup({ MC_SPOT_CONFIRM: 'on' }, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m()); s.now.set('2026-12-06T09:02:00Z'); s.service.handleSpotClick(m());
+  s.S.st[ID] = { registered: true, eventId: 'ev-0612', regAt: '2026-12-06T09:06:00Z', name: 'Dana', lang: 'he', closesAt: '2026-12-13T22:00:00Z',
+    galleryUrl: 'https://spot.anivea.com/spot/go/ev-0612/gallery?t=tokP&lang=he', giftUrl: 'https://spot.anivea.com/spot/go/ev-0612/gift?t=tokP' };
+  await at(s, '2026-12-06T10:32:00Z'); // REC: нажатие + 90 мин
+  assert.equal(job(s, 'REC').status, 'done');
+  const sent = a2rSends(s);
+  assert.equal(sent.length, 1);
+  assert.equal(new URL(sent[0].data.content.messages[0].buttons[0].url).searchParams.get('t'), 'tokP');
+  // уведомление всё-таки дошло позже (тот же гость, тот же токен) — без второго A2r
+  s.now.set('2026-12-06T10:40:00Z');
+  await regNow(s, { regAt: '2026-12-06T09:06:00Z', galleryUrl: 'https://spot.anivea.com/spot/go/ev-0612/gallery?t=tokP&lang=he' });
+  assert.equal(a2rSends(s).length, 1);
+  // опрос перед A1i (MC_SPOT_INTRO_FOR=all, без REC) — тоже даёт A2r
+  const t = setup({ MC_SPOT_CONFIRM: 'on', MC_SPOT_RECOVER_MIN: '600' }, '2026-12-06T09:00:00Z');
+  t.service.handleSpotScan(m());
+  t.S.st[ID] = { registered: true, eventId: 'ev-0612', regAt: '2026-12-06T09:20:00Z', closesAt: '2026-12-13T22:00:00Z', galleryUrl: 'https://spot.anivea.com/spot/go/ev-0612/gallery?t=tokQ' };
+  await at(t, '2026-12-06T10:00:00Z');
+  assert.equal(a2rSends(t).length, 1); assert.equal(job(t, 'A1i').status, 'skipped');
+});
+
+test('A2r: только окно 24 ч — правила часов и «не перебивать» не действуют; вне окна — пропуск', async () => {
+  // ночь (23:30 по Израилю) и через 1 мин после нажатия — уходит
+  const s = setup({ MC_SPOT_CONFIRM: 'on' }, '2026-12-06T21:28:00Z');
+  s.service.handleSpotScan(m()); s.now.set('2026-12-06T21:29:00Z'); s.service.handleSpotClick(m());
+  s.now.set('2026-12-06T21:30:00Z'); await regNow(s, { regAt: '2026-12-06T21:30:00Z' });
+  assert.equal(a2rSends(s).length, 1);
+  // последнее действие > 24 ч назад — не уходит
+  const t = setup({ MC_SPOT_CONFIRM: 'on' }, '2026-12-06T09:00:00Z');
+  t.service.handleSpotScan(m());
+  t.now.set('2026-12-07T09:01:00Z'); await regNow(t, { regAt: '2026-12-07T09:01:00Z' });
+  assert.equal(a2rSends(t).length, 0);
+  assert.equal(a2rJobs(t)[0].status, 'skipped'); assert.match(a2rJobs(t)[0].reason, /24 h window closed/);
+  // не было ни скана, ни нажатия (окно неизвестно) — не уходит
+  const u = setup({ MC_SPOT_CONFIRM: 'on' }, '2026-12-06T09:00:00Z');
+  await regNow(u, { regAt: '2026-12-06T09:00:00Z' });
+  assert.equal(a2rSends(u).length, 0); assert.match(a2rJobs(u)[0].reason, /window unknown/);
+  // не уходит, если не отправлен за MC_SPOT_CONFIRM_STALE_MIN (рестарт) — подобран планировщиком позже
+  const v = setup({ MC_SPOT_CONFIRM: 'on' }, '2026-12-06T09:00:00Z');
+  v.service.handleSpotScan(m());
+  v.store.q.spotReg.run({ mc: ID, reg_at: '2026-12-06T09:05:00.000Z', event_id: 'ev-0612', name: null, lang: 'he', gallery_url: null, gift_url: null, closes_at: null, opt: 0, marketing: 1, gift_deadline: null, no_deadline: 0, offer_url: null, now: '2026-12-06T09:05:00.000Z' });
+  v.store.q.jobAdd.run({ key: `spot:${ID}:ev-0612:A2r:tokS`, mc: ID, step: 'A2r', status: 'scheduled', send_at: '2026-12-06T09:05:00.000Z', desired_at: '2026-12-06T09:05:00.000Z', reason: 'x', meta: '{"url":"https://spot.anivea.com/g?t=tokS"}', now: '2026-12-06T09:05:00.000Z' });
+  await at(v, '2026-12-06T09:50:00Z');
+  assert.equal(a2rJobs(v)[0].status, 'skipped'); assert.match(a2rJobs(v)[0].reason, /stale/); assert.equal(a2rSends(v).length, 0);
+});
+
+test('A2r не сдвигает d0: lastDmAt в ответе Spot без A2r (до и после отправки); d0 в правиле 4 = регистрация + 5 мин', async () => {
+  const s = setup({ MC_SPOT_CONFIRM: 'on' }, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m()); s.now.set('2026-12-06T09:02:00Z'); s.service.handleSpotClick(m());
+  s.now.set('2026-12-06T09:05:00Z');
+  const r = s.service.handleSpotRegistered(reg({ regAt: '2026-12-06T09:05:00Z' }));
+  assert.equal(r.json.lastDmAt, null, 'ответ сформирован до отправки A2r');
+  await r.done; assert.equal(a2rJobs(s)[0].status, 'sent');
+  // Spot повторил уведомление уже после отправки A2r — всё равно null
+  s.now.set('2026-12-06T09:06:00Z');
+  const r2 = s.service.handleSpotRegistered(reg({ regAt: '2026-12-06T09:05:00Z' }));
+  assert.equal(r2.json.lastDmAt, null, 'ответ после отправки A2r');
+  // пара: вторая регистрация после A2r первой — тоже null
+  const r3 = await regNow(s, { regAt: '2026-12-06T09:06:00Z', galleryUrl: 'https://spot.anivea.com/spot/go/ev-0612/gallery?t=tok2' });
+  assert.equal(r3.json.lastDmAt, null);
+  const msgs = s.service.spotInspect().messages(ID, 'A3', job(s, 'A3').id);
+  const d0 = msgs.filter((x) => x[2] === 'd0').map((x) => new Date(x[0]).toISOString()).sort();
+  assert.deepEqual(d0, ['2026-12-06T09:10:00.000Z', '2026-12-06T09:11:00.000Z'], 'd0 = регистрация + 5 мин, без +30 от A2r');
+  // а настоящий DM (A1i) по-прежнему попадает в lastDmAt
+  const t = setup({ MC_SPOT_CONFIRM: 'on' }, '2026-12-06T09:00:00Z');
+  t.service.handleSpotScan(m());
+  await at(t, '2026-12-06T10:00:00Z'); assert.equal(job(t, 'A1i').status, 'sent');
+  t.now.set('2026-12-06T10:10:00Z');
+  const rt = await regNow(t, { regAt: '2026-12-06T10:10:00Z' });
+  assert.equal(rt.json.lastDmAt, '2026-12-06T10:00:00.000Z');
+  assert.equal(a2rSends(t).length, 1);
+});
+
+test('A2r: режимы MC_SPOT_CONFIRM off / dry / on и MC_SPOT off / dry; /health', async () => {
+  const visit = async (s) => { s.service.handleSpotScan(m()); s.now.set('2026-12-06T09:02:00Z'); s.service.handleSpotClick(m()); s.now.set('2026-12-06T09:05:00Z'); return regNow(s, { regAt: '2026-12-06T09:05:00Z' }); };
+  // по умолчанию off — A2r нет вовсе (0.8.0 без изменений)
+  const a = setup({}, '2026-12-06T09:00:00Z'); await visit(a);
+  assert.equal(a2rJobs(a).length, 0); assert.equal(a.MC.sends().length, 0); assert.equal(a.service.spotCounts().confirm, 'off');
+  // dry — записано, не отправлено
+  const b = setup({ MC_SPOT_CONFIRM: 'dry' }, '2026-12-06T09:00:00Z'); await visit(b);
+  assert.equal(a2rJobs(b)[0].status, 'dry'); assert.equal(b.MC.sends().length, 0); assert.equal(b.service.spotCounts().confirm, 'dry');
+  // MC_SPOT=dry + CONFIRM=on — A2r уходит по-настоящему, остальная воронка в dry
+  const c = setup({ MC_SPOT: 'dry', MC_SPOT_CONFIRM: 'on' }, '2026-12-06T09:00:00Z'); await visit(c);
+  assert.equal(a2rSends(c).length, 1); assert.equal(a2rJobs(c)[0].status, 'sent');
+  await at(c, '2026-12-06T13:05:00Z');
+  assert.equal(job(c, 'A3').status, 'dry'); assert.equal(c.MC.sends().length, 1, 'A3 в dry не отправлен');
+  // MC_SPOT=off + CONFIRM=on — вход /registered ничего не делает, A2r нет
+  const d = setup({ MC_SPOT: 'off', MC_SPOT_CONFIRM: 'on' }, '2026-12-06T09:00:00Z');
+  const rd = await visit(d);
+  assert.equal(rd.json.skipped, 'MC_SPOT=off'); assert.equal(a2rJobs(d).length, 0); assert.equal(d.MC.sends().length, 0);
+  assert.equal(d.service.spotCounts().confirm, 'on (inactive: MC_SPOT=off)');
+  // неизвестное значение — off
+  const e = setup({ MC_SPOT_CONFIRM: 'yes' }, '2026-12-06T09:00:00Z'); assert.equal(e.cfg.MC.spot.confirm, 'off');
+  // /health
+  const app = createApp({ cfg: c.cfg, service: c.service, store: c.store, provider: fakeProvider().api });
+  const srv = await new Promise((r) => { const x = app.listen(0, '127.0.0.1', () => r(x)); });
+  const h = await (await fetch(`http://127.0.0.1:${srv.address().port}/health`)).json();
+  srv.close();
+  assert.equal(h.mcSpot.mode, 'dry'); assert.equal(h.mcSpot.confirm, 'on'); assert.equal(h.mcSpot.last30d.jobs.A2r.sent, 1);
+});
+
+test('A2r: STOP и bot_off — не слать', async () => {
+  const s = setup({ MC_SPOT_CONFIRM: 'on' }, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m()); s.now.set('2026-12-06T09:02:00Z'); await say(s, 'STOP');
+  s.now.set('2026-12-06T09:05:00Z'); await regNow(s, { regAt: '2026-12-06T09:05:00Z' });
+  assert.equal(a2rSends(s).length, 0);
+  const t = setup({ MC_SPOT_CONFIRM: 'on' }, '2026-12-06T09:00:00Z');
+  t.service.handleSpotScan(m()); t.now.set('2026-12-06T09:02:00Z');
+  const r = t.service.handleMcInbound(m({ text: 'вопрос', bot_off: 'true' })); if (r && r.done) await r.done;
+  t.now.set('2026-12-06T09:05:00Z'); await regNow(t, { regAt: '2026-12-06T09:05:00Z' });
+  assert.equal(a2rSends(t).length, 0); assert.equal(a2rJobs(t)[0].status, 'cancelled'); assert.match(a2rJobs(t)[0].reason, /handoff/);
+});
+
+test('сетка с MC_SPOT_CONFIRM=on: A2r сразу у каждого зарегистрированного; остальные DM — пять правил и ≥ 30 мин к A2r; lastDmAt без A2r', async () => {
+  const times = ['08:30', '11:30', '14:30', '19:30', '23:50'];
+  const delays = [3, 20, 70, null];
+  let n = 0; const stat = { A2r: 0, A1i: 0, A3: 0, A4: 0, reg: 0 };
+  for (let d = 0; d < 7; d++) {
+    for (const hm of times) {
+      for (const delay of delays) {
+        const [h, mm] = hm.split(':').map(Number);
+        const regLocal = Z(`2026-12-${String(6 + d).padStart(2, '0')}T00:00:00Z`) - 2 * H + (h * 60 + mm) * M;
+        const scanMs = regLocal - (delay == null ? 5 : delay) * M;
+        const r = await simulate(scanMs, delay, { MC_SPOT_CONFIRM: 'on' });
+        const errs = checkFiveRules(r);
+        assert.deepEqual(errs, [], `день ${d} ${hm} задержка ${delay}: ${errs.join('; ')}`);
+        const a2r = r.sent.filter((x) => x.step === 'A2r');
+        assert.equal(a2r.length, delay == null ? 0 : 1, `день ${d} ${hm} задержка ${delay}: A2r`);
+        if (r.lastDmAt) assert.ok(!a2r.some((x) => x.at === Z(r.lastDmAt)), 'lastDmAt не от A2r');
+        n++; if (delay != null) stat.reg++;
+        for (const x of r.sent) stat[x.step]++;
+        r.s.store.close();
+      }
+    }
+  }
+  assert.equal(n, 140);
+  assert.equal(stat.A2r, stat.reg);
+  assert.ok(stat.A3 >= stat.reg * 0.8, `A3 ушёл у ${stat.A3} из ${stat.reg}`);
+  if (process.env.GRID_STATS) console.log('grid confirm', JSON.stringify(stat));
 });

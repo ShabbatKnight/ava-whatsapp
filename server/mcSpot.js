@@ -1,7 +1,8 @@
 // Воронка A «гость Spot через Instagram» (спецификация 2.12.2026; время — раздел 20: пять правил и одна процедура поиска слота).
 //  • /mc/spot/scan   (ManyChat External Request в A1)  → spot_ig, A1i «знакомство» (скан + 60 мин), REC (+90 мин);
 //  • /mc/spot/click  (External Request в A2)           → окно 24 ч, REC (+90 мин);
-//  • /mc/spot/registered (ava-spot-server, Bearer)     → A3 (подарок 24 ч) и A4 (напоминание о дедлайне) по правилам времени;
+//  • /mc/spot/registered (ava-spot-server, Bearer)     → A2r «вы зарегистрированы» + ссылка на галерею (сразу, MC_SPOT_CONFIRM),
+//                                                        A3 (подарок 24 ч) и A4 (напоминание о дедлайне) по правилам времени;
 //  • /mc/inbound — T_last, перенос A3/A4, STOP; передача Владу — отмена A3/A4.
 // Отправка — ManyChat sendContent v2 (текст + URL-кнопки), только внутри 24-часового окна Instagram.
 const T = require('./time');
@@ -100,6 +101,20 @@ function spotChainTimes({ regMs, eventDay = null, closesAt = null, optOut = fals
 // ---------- тексты (спецификация: раздел 3 и раунд 7, дословно) ----------
 // A1i «знакомство»: ~60 мин после скана, всем сканировавшим, раз на визит; без кнопки — ссылка MC_SPOT_INTRO_URL последней строкой
 const A1I = 'תודה שעצרתם בעמדת AVA Spot 🤍 רוצים להכיר אותנו קצת יותר? ככה זה נראה בסטודיו שלנו 👇\n\nThanks for stopping by AVA Spot 🤍 Want to get to know us a little better? Here\'s what our studio looks like 👇';
+// A2r «вы зарегистрированы» (0.8.1, тест Влада 3.12): сразу после формы Spot — ссылка на свою галерею, чтобы старая кнопка A2
+// не возвращала гостя на форму. Оба языка в одном сообщении (как A1/A2), кнопка → galleryUrl этой регистрации (у пары — у каждого своя).
+const A2R = { text: 'נרשמתם! 🎉 התמונות שלכם יופיעו בגלריה מיד אחרי הצילום 👇\nYou\'re in! 🎉 Your photos will appear in the gallery right after you shoot 👇', btn: 'לגלריה שלי 📸' };
+// ключ регистрации для A2r: токен гостя из galleryUrl (?t=) — один и тот же в уведомлении и в mc-status; иначе — сам адрес
+function regTag(galleryUrl) {
+  let t = null;
+  try { t = new URL(galleryUrl).searchParams.get('t'); } catch { /* не URL */ }
+  const raw = t || String(galleryUrl || '');
+  if (!raw) return 'nourl';
+  const clean = raw.replace(/[^A-Za-z0-9_-]/g, '');
+  if (t && clean && clean.length <= 64) return clean;
+  let h = 0; for (const ch of raw) h = (h * 31 + ch.codePointAt(0)) >>> 0; // короткий хеш для длинных/странных адресов
+  return `u${h.toString(36)}`;
+}
 const withName = (n, rest, sep = ', ') => (n ? `${n}${sep}${rest}` : rest.charAt(0).toUpperCase() + rest.slice(1));
 // HH:MM дедлайна; «завтра», если дедлайн не в день отправки
 const until = (lang, hhmm, tomorrow) => (tomorrow ? ({ he: `מחר ב-${hhmm}`, en: `tomorrow ${hhmm}`, ru: `завтра ${hhmm}` }[lang]) : hhmm);
@@ -250,6 +265,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   const noMail = (row) => Boolean(row.email_opt_out); // «не присылать письма»: A3 только с галереей, без A4
   const noMarketing = (row) => row.marketing === 0; // marketing=false: в директе подарка нет (как в d0)
   const sentSt = () => (mode() === 'dry' ? ['sent', 'dry'] : ['sent']);
+  const confirmMode = () => S.confirm || 'off'; // A2r: свой переключатель MC_SPOT_CONFIRM (действует только при MC_SPOT=dry|on)
 
   // Ключи «раз на гостя»: A1i и REC — на визит (день скана по Израилю), A3/A4 — на событие Spot.
   const BY_VISIT = new Set(['A1i', 'REC']); // REC — проверка регистрации через mc-status (без сообщения)
@@ -442,6 +458,27 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     if (!a4 || a4.status === 'scheduled' || (a4.status === 'skipped' && TIME_SKIP.test(a4.reason || ''))) planA4(q.spotGet.get(row.mc));
   }
 
+  // ---------- A2r: «вы зарегистрированы» + ссылка на галерею (мгновенный ответ на действие гостя) ----------
+  // Один раз на (mc, событие, регистрация): ключ spot:<mc>:<событие>:A2r:<токен гостя>. У пары две регистрации с одного mc —
+  // у каждой свой токен и свой galleryUrl, поэтому каждая получает свою ссылку; повтор того же уведомления / mc-status — нет.
+  // Правила часов (1), «не перебивать» (3), «не надоедать» (4) и «одно продающее» (5) к A2r не применяются; окно 24 ч (2) — да.
+  // В lastDmAt для Spot A2r не входит (jobLastDm — только A1i/A3/A4): письмо d0 из-за него не сдвигается.
+  // Для последующих A1i/A3/A4 A2r — обычное «другое сообщение» по правилу 4 (messages()).
+  function confirmReg(mc, eventId, galleryUrl, why) {
+    if (confirmMode() === 'off') return null;
+    const key = `spot:${mc}:${eventTag({ event_id: eventId })}:A2r:${regTag(galleryUrl)}`;
+    const ins = q.jobAdd.run({ key, mc, step: 'A2r', status: 'scheduled', send_at: iso(), desired_at: iso(), reason: why,
+      meta: JSON.stringify({ url: galleryUrl || null }), now: iso() });
+    if (!ins.changes) { log('info', `A2r: уже было для этой регистрации (${why}) — не повторяем`, ctx(mc)); return null; }
+    const j = q.jobGet.get(key);
+    // отправка — сразу, но после ответа Spot (ответ /registered синхронный и от A2r не зависит)
+    const done = Promise.resolve().then(() => runJob(j)).catch((e) => {
+      log('error', `A2r: ${e.message}`, ctx(mc));
+      q.jobDone.run('failed', String(e.message).slice(0, 300), null, null, iso(), j.id);
+    });
+    return { job: j, done };
+  }
+
   // ---------- входы ----------
   // Скан пишется в любом режиме (нужен для подавления /mc/follow); сообщения при MC_SPOT=off не планируются.
   function onScan(m) {
@@ -476,10 +513,10 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     const r = Date.parse(st.regAt);
     if (!Number.isFinite(r) || (Number.isFinite(v) && r <= v - 10 * MIN)) return false;
     log('warn', `${why}: регистрация найдена только через mc-status — восстанавливаем`, ctx(row.mc));
-    onRegistered({ mc: row.mc, eventId: st.eventId, name: st.name, lang: st.lang, galleryUrl: st.galleryUrl, giftUrl: st.giftUrl, closesAt: st.closesAt, regAt: st.regAt,
+    const res = onRegistered({ mc: row.mc, eventId: st.eventId, name: st.name, lang: st.lang, galleryUrl: st.galleryUrl, giftUrl: st.giftUrl, closesAt: st.closesAt, regAt: st.regAt,
       emailOptOut: Boolean(st.emailOptOut || st.unsub), marketing: st.marketing, offerUrl: st.offerUrl,
-      ...(st.giftDeadline !== undefined ? { giftDeadline: st.giftDeadline } : {}) });
-    return true;
+      ...(st.giftDeadline !== undefined ? { giftDeadline: st.giftDeadline } : {}) }, { via: why });
+    return { done: (res && res.done) || Promise.resolve() };
   }
 
   function onClick(m) {
@@ -495,7 +532,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   }
 
   // body: { mc, eventId, name, lang, galleryUrl, giftUrl, closesAt, regAt, emailOptOut, marketing, giftDeadline, offerUrl }
-  function onRegistered(body) {
+  function onRegistered(body, { via = 'notification' } = {}) {
     const b = body || {};
     const mc = String(b.mc == null ? '' : b.mc).trim();
     if (!validMc(mc)) return { status: 400, json: { ok: false, error: 'invalid mc' } };
@@ -524,11 +561,14 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       a3 = planA3(row, { onlyNew: true });
       a4 = planA4(row);
     }
+    // A2r — после планирования A3/A4 и до ответа; отправка асинхронная (в ответ Spot A2r не попадает ни до, ни после отправки)
+    const a2r = confirmReg(mc, eventId, url(b.galleryUrl), via === 'notification' ? 'registered (notification)' : `registered (recovered via mc-status, ${via})`);
     const out = (j) => (j ? { status: j.status, at: j.send_at, reason: j.reason } : null);
     const dl = deadlineOf(row);
     // lastDmAt — последнее отправленное серверное DM (A1i/A3/A4): Spot ставит d0 не раньше lastDmAt + 30 мин
     const lastDm = (q.jobLastDm.get(mc) || {}).at || null;
-    return { status: 200, json: { ok: true, duplicate: dup, deadline: dl == null ? null : iso(dl), lastDmAt: lastDm ? iso(Date.parse(lastDm)) : null, A3: out(a3), A4: out(a4) } };
+    return { status: 200, json: { ok: true, duplicate: dup, deadline: dl == null ? null : iso(dl), lastDmAt: lastDm ? iso(Date.parse(lastDm)) : null, A3: out(a3), A4: out(a4) },
+      done: a2r ? a2r.done : null }; // done — для тестов и восстановления (в HTTP-ответ не идёт)
   }
 
   // ответ на A4/A4g: входящее в течение MC_SPOT_REPLIED_HOURS после фактической отправки A4 этого события → replied_a4_at
@@ -572,7 +612,8 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   // ---------- отправка ----------
   const who = (mc) => { const mm = mcMeta(mcKey(mc)) || {}; return `${mm.igUsername ? `<b>@${esc(mm.igUsername)}</b>` : esc(mm.firstName || 'no name')} · <code>mc:${esc(mc)}</code>`; };
   async function deliver(j, key, text, buttons, why) {
-    if (mode() === 'dry') {
+    const m = j.step === 'A2r' ? confirmMode() : mode(); // A2r — свой переключатель MC_SPOT_CONFIRM
+    if (m === 'dry') {
       q.jobDone.run('dry', 'dry: not sent', j.variant || null, iso(), iso(), j.id);
       log('info', `DRY ${j.step}: ушло бы — ${text.slice(0, 100)}${buttons.length ? ` [${buttons.map((b) => b.caption).join(' | ')}]` : ''}`, ctx(j.mc));
       if (j.step === 'A3' || j.step === 'A4') await tg(`🧪 <b>[dry] Spot ${j.step}</b> would be sent now${j.variant ? ` (${esc(j.variant)})` : ''}\n${who(j.mc)}`);
@@ -598,6 +639,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     const j = { ...j0 };
     const key = mcKey(j.mc);
     const late = now() - Date.parse(j.send_at);
+    if (j.step === 'A2r') return runA2r(j, key, late);
     if (j.step === 'A1i' && late > 30 * MIN) return done(j, 'skipped', `stale: ${Math.round(late / MIN)} min overdue`);
     if (mode() === 'off') { q.jobRetry.run(j.send_at, 'MC_SPOT=off — paused', iso(), j.id); return 'paused'; }
     let row = q.spotGet.get(j.mc);
@@ -614,7 +656,8 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
         if (row.last_at && retry < winEnd(row.last_at)) { q.jobRetry.run(iso(retry), `mc-status unavailable: ${e.message}`.slice(0, 300), iso(), j.id); log('warn', `REC: mc-status недоступен — повтор в ${iso(retry)}`, ctx(j.mc)); return 'retry'; }
         return done(j, 'skipped', `mc-status unavailable: ${e.message}`);
       }
-      if (recoverFrom(st, row, 'REC')) return done(j, 'done', 'registration recovered from mc-status');
+      const rec = recoverFrom(st, row, 'REC');
+      if (rec) { await rec.done; return done(j, 'done', 'registration recovered from mc-status'); }
       return done(j, 'skipped', 'not registered in this visit (mc-status)');
     }
     // окно Instagram при отправке: 24 ч от последнего действия (минус 5 мин запаса на шаг планировщика)
@@ -638,7 +681,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       if (!S.introUrl) return done(j, 'skipped', 'MC_SPOT_INTRO_URL not set');
       // регистрации этого визита нет — сначала REC (mc-status): уведомление могло потеряться
       if (!regThisVisit(row) && spotApi && spotApi.configured()) {
-        try { const st = await spotApi.status(j.mc); if (recoverFrom(st, row, 'A1i')) log('info', 'A1i: регистрация восстановлена перед отправкой', ctx(j.mc)); } catch (e) { log('warn', `A1i: mc-status недоступен — ${e.message}`, ctx(j.mc)); }
+        try { const st = await spotApi.status(j.mc); const rec = recoverFrom(st, row, 'A1i'); if (rec) { log('info', 'A1i: регистрация восстановлена перед отправкой', ctx(j.mc)); await rec.done; } } catch (e) { log('warn', `A1i: mc-status недоступен — ${e.message}`, ctx(j.mc)); }
         row = q.spotGet.get(j.mc);
       }
       if (introOnlyUnregistered() && regThisVisit(row)) return done(j, 'skipped', 'registered in this visit — A1i only for unregistered');
@@ -719,6 +762,23 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     return deliver(j, key, text, [{ caption: A4.btn[lang], url: (giftUrl && withParam(giftUrl, 'c', 'dm-a4')) || GIFT_FALLBACK('dm-a4') }], 'gift deadline reminder');
   }
 
+  // A2r: только окно 24 ч (правило 2), STOP и передача Владу; часы и паузы — нет (мгновенный ответ на форму)
+  async function runA2r(j, key, late) {
+    if (mode() === 'off') return done(j, 'skipped', 'MC_SPOT=off');
+    if (confirmMode() === 'off') return done(j, 'skipped', 'MC_SPOT_CONFIRM=off');
+    if (late > S.confirmStaleMin * MIN) return done(j, 'skipped', `stale: ${Math.round(late / MIN)} min overdue — not an instant reply any more`);
+    const row = q.spotGet.get(j.mc);
+    if (!row) return done(j, 'skipped', 'no spot record');
+    if (row.stopped_at) return done(j, 'cancelled', `stopped (${row.stop_reason || 'STOP'})`);
+    if (humanActive(key)) return done(j, 'cancelled', 'handoff / Vlad is handling this chat');
+    if (!row.last_at) return done(j, 'skipped', 'no known chat activity (no scan/click/message) — window unknown');
+    if (Date.parse(row.last_at) + DAY - 5 * MIN <= now()) return done(j, 'skipped', 'Instagram 24 h window closed');
+    let meta = {}; try { meta = JSON.parse(j.meta || '{}'); } catch { /* пусто */ }
+    const gal = meta.url && withParam(meta.url, 'c', 'dm-a2r');
+    if (!gal) return done(j, 'skipped', 'no galleryUrl');
+    return deliver(j, key, A2R.text, [{ caption: A2R.btn, url: gal }], 'registered: gallery link');
+  }
+
   let busy = false;
   async function processDue() {
     if (busy) return 0;
@@ -742,7 +802,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     const since = iso(now() - 30 * DAY);
     const jobs = {};
     for (const r of q.jobCounts.all(since)) { jobs[r.step] = jobs[r.step] || {}; jobs[r.step][r.status] = r.n; }
-    return { mode: mode(), statusApi: Boolean(spotApi && spotApi.configured()), introUrl: Boolean(S.introUrl), introFor: S.introFor, last30d: { ...q.spotCounts.get(since), jobs } };
+    return { mode: mode(), confirm: mode() === 'off' ? `${confirmMode()} (inactive: MC_SPOT=off)` : confirmMode(), statusApi: Boolean(spotApi && spotApi.configured()), introUrl: Boolean(S.introUrl), introFor: S.introFor, last30d: { ...q.spotCounts.get(since), jobs } };
   }
 
   // для тестов: пять правил и список сообщений по записи
@@ -750,4 +810,4 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   return { onScan, onClick, onRegistered, onInbound, onHandoff, recentScan, processDue, counts, runJob, inspect };
 }
 
-module.exports = { slotFor, pickSlot, createMcSpot, createSpotApi, closeDate, firstName, withParam, validMc, A1I, A3, A4, A4G, rtlLines, eventDayOf, spotChainTimes };
+module.exports = { slotFor, pickSlot, createMcSpot, createSpotApi, closeDate, firstName, withParam, validMc, A1I, A2R, regTag, A3, A4, A4G, rtlLines, eventDayOf, spotChainTimes };
