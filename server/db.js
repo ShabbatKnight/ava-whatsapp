@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS mc_spot (
   event_id TEXT, name TEXT, lang TEXT, gallery_url TEXT, gift_url TEXT, closes_at TEXT, email_opt_out INTEGER DEFAULT 0,
   stopped_at TEXT, stop_reason TEXT, replied_a4_at TEXT, name_conflict INTEGER DEFAULT 0, gift_deadline TEXT, marketing INTEGER DEFAULT 1, offer_url TEXT, no_deadline INTEGER DEFAULT 0,
   prev_reg_at TEXT, prev_event_id TEXT, prev_closes_at TEXT, prev_marketing INTEGER, prev_opt INTEGER, -- прошлая регистрация (письма её цепочки)
+  last_reg_at TEXT, -- последняя регистрация того же события (повтор формы / пара): d0 = last_reg_at + 5 мин
   updated_at TEXT NOT NULL
 );
 -- серверные сообщения воронок A (A1n, A2n, A3, A4) и B (B3). key UNIQUE (spot:<mc>:<step> / follow:<mc>:B3) — раз на гостя;
@@ -97,7 +98,7 @@ CREATE TABLE IF NOT EXISTS links (
 
   // миграция: колонка name_conflict (базы, созданные ранними сборками 0.8.0)
   const spotCols = db.prepare('PRAGMA table_info(mc_spot)').all().map((c) => c.name);
-  for (const [c, def] of [['name_conflict', 'INTEGER DEFAULT 0'], ['gift_deadline', 'TEXT'], ['marketing', 'INTEGER DEFAULT 1'], ['offer_url', 'TEXT'], ['no_deadline', 'INTEGER DEFAULT 0'], ['prev_reg_at', 'TEXT'], ['prev_event_id', 'TEXT'], ['prev_closes_at', 'TEXT'], ['prev_marketing', 'INTEGER'], ['prev_opt', 'INTEGER']]) if (!spotCols.includes(c)) db.exec(`ALTER TABLE mc_spot ADD COLUMN ${c} ${def}`);
+  for (const [c, def] of [['name_conflict', 'INTEGER DEFAULT 0'], ['gift_deadline', 'TEXT'], ['marketing', 'INTEGER DEFAULT 1'], ['offer_url', 'TEXT'], ['no_deadline', 'INTEGER DEFAULT 0'], ['prev_reg_at', 'TEXT'], ['prev_event_id', 'TEXT'], ['prev_closes_at', 'TEXT'], ['prev_marketing', 'INTEGER'], ['prev_opt', 'INTEGER'], ['last_reg_at', 'TEXT']]) if (!spotCols.includes(c)) db.exec(`ALTER TABLE mc_spot ADD COLUMN ${c} ${def}`);
 
   const q = {
     insertSend: db.prepare(`INSERT OR IGNORE INTO sends (key,kind,ref,phone,lang,template,params,button,meta,status,send_at,created_at,updated_at)
@@ -178,8 +179,8 @@ CREATE TABLE IF NOT EXISTS links (
     // STOP навсегда — и до первого скана (строка создаётся)
     spotStopAny: db.prepare(`INSERT INTO mc_spot (mc,stopped_at,stop_reason,updated_at) VALUES (?,?,?,?)
       ON CONFLICT(mc) DO UPDATE SET stopped_at=COALESCE(stopped_at,excluded.stopped_at), stop_reason=COALESCE(stop_reason,excluded.stop_reason), updated_at=excluded.updated_at`),
-    spotReg: db.prepare(`INSERT INTO mc_spot (mc,reg_at,event_id,name,lang,gallery_url,gift_url,closes_at,email_opt_out,marketing,gift_deadline,offer_url,no_deadline,updated_at)
-      VALUES (@mc,@reg_at,@event_id,@name,@lang,@gallery_url,@gift_url,@closes_at,@opt,@marketing,@gift_deadline,@offer_url,@no_deadline,@now)
+    spotReg: db.prepare(`INSERT INTO mc_spot (mc,reg_at,last_reg_at,event_id,name,lang,gallery_url,gift_url,closes_at,email_opt_out,marketing,gift_deadline,offer_url,no_deadline,updated_at)
+      VALUES (@mc,@reg_at,@reg_at,@event_id,@name,@lang,@gallery_url,@gift_url,@closes_at,@opt,@marketing,@gift_deadline,@offer_url,@no_deadline,@now)
       ON CONFLICT(mc) DO UPDATE SET
         -- то же событие (повтор формы): первая регистрация побеждает; другое имя → name_conflict (тексты без имени)
         name_conflict=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id
@@ -201,6 +202,8 @@ CREATE TABLE IF NOT EXISTS links (
         offer_url=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN COALESCE(offer_url,@offer_url) ELSE @offer_url END,
         gift_deadline=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN gift_deadline ELSE @gift_deadline END, -- дедлайн — от первой регистрации
         replied_a4_at=CASE WHEN event_id IS @event_id THEN replied_a4_at ELSE NULL END,
+        -- время последней регистрации (повтор того же события — max; новое событие — заново); данные первой не трогаем
+        last_reg_at=CASE WHEN reg_at IS NOT NULL AND event_id IS @event_id THEN MAX(COALESCE(last_reg_at,reg_at),@reg_at) ELSE @reg_at END,
         reg_at=CASE WHEN event_id IS @event_id THEN COALESCE(reg_at,@reg_at) ELSE @reg_at END,
         event_id=@event_id, updated_at=@now`),
     spotStop: db.prepare('UPDATE mc_spot SET stopped_at=COALESCE(stopped_at,?), stop_reason=COALESCE(stop_reason,?), updated_at=? WHERE mc=?'),

@@ -120,6 +120,7 @@ function loadConfig(env = process.env) {
         msgGapHours: Number(env.MC_SPOT_MSG_GAP_HOURS || 3),       // между серверными сообщениями одного контакта (A3/A4/B3) ≥ 3 ч
         igDays: Number(env.MC_SPOT_IG_DAYS || 7),                  // spot_ig: подавление приветствия /mc/follow
         statusRetryMin: Number(env.MC_SPOT_STATUS_RETRY_MIN || 10), // mc-status не ответил — повтор через N мин (пока открыто окно)
+        repliedWindowHours: Number(env.MC_SPOT_REPLIED_HOURS || 24), // repliedA4: сообщение гостя в течение N ч после отправки A4/A4g
       },
     },
 
