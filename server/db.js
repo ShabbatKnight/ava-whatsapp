@@ -221,10 +221,8 @@ CREATE TABLE IF NOT EXISTS links (
     jobDone: db.prepare('UPDATE mc_jobs SET status=?, reason=?, variant=COALESCE(?,variant), sent_at=COALESCE(?,sent_at), updated_at=? WHERE id=?'),
     jobRetry: db.prepare("UPDATE mc_jobs SET status='scheduled', send_at=?, reason=?, updated_at=? WHERE id=? AND status='sending'"),
     jobCancel: db.prepare("UPDATE mc_jobs SET status='cancelled', reason=?, updated_at=? WHERE key=? AND status IN ('scheduled','skipped')"),
-    // последнее серверное сообщение контакта (A3/A4/B3 обеих воронок; A1n/A2n и REC не считаются)
-    jobLastSent: db.prepare("SELECT MAX(sent_at) at FROM mc_jobs WHERE mc=? AND id<>? AND step IN ('A3','A4','B3') AND status IN ('sent', ?)"), // ? = 'dry' в dry, иначе 'sent'
-    // последнее A1i контакта (A1i ↔ A3 ≥ 30 мин)
-    jobLastA1i: db.prepare("SELECT MAX(sent_at) at FROM mc_jobs WHERE mc=? AND step='A1i' AND status IN ('sent', ?)"),
+    // все задания контакта (правило 4 — другие сообщения этому человеку)
+    jobsByMc: db.prepare('SELECT * FROM mc_jobs WHERE mc=?'),
     // последнее реально отправленное серверное DM воронки A (A1i/A3/A4) — для d0 в Spot (раунд 14: d0 ≥ lastDmAt + 30 мин)
     jobLastDm: db.prepare("SELECT MAX(sent_at) at FROM mc_jobs WHERE mc=? AND step IN ('A1i','A3','A4') AND status='sent'"),
     jobCounts: db.prepare('SELECT step, status, COUNT(*) n FROM mc_jobs WHERE created_at>=? GROUP BY step, status'),
