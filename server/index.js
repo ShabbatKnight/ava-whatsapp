@@ -25,7 +25,7 @@ const service = createService({ cfg, store, provider, wix, notifier, ai, manycha
 const app = createApp({ cfg, service, store, provider });
 
 app.listen(cfg.PORT, () => {
-  console.log(`[wa] ava-whatsapp ${cfg.VERSION} :${cfg.PORT} режим=${cfg.MODE} виды=${cfg.KINDS.join(',') || '—'} провайдер=${provider.name} ИИ=${cfg.AI}${ai.configured() ? '' : '(без ключа)'} ManyChat=${cfg.MC.AI} коины=${cfg.MC.coins.mode} spot=${cfg.MC.spot.mode}${manychat.configured() ? '' : '(без токена)'} обучение=${cfg.LEARN ? 'on' : 'off'} telegram=${notifier.configured() ? 'да' : 'нет'}${provider.configured() ? '' : ' (ключи не заданы)'}`);
+  console.log(`[wa] ava-whatsapp ${cfg.VERSION} :${cfg.PORT} режим=${cfg.MODE} виды=${cfg.KINDS.join(',') || '—'} провайдер=${provider.name} ИИ=${cfg.AI}${ai.configured() ? '' : '(без ключа)'} ManyChat=${cfg.MC.AI} коины=${cfg.MC.coins.mode} spot=${cfg.MC.spot.mode} lead=${cfg.MC.spot.lead}${manychat.configured() ? '' : '(без токена)'} обучение=${cfg.LEARN ? 'on' : 'off'} telegram=${notifier.configured() ? 'да' : 'нет'}${provider.configured() ? '' : ' (ключи не заданы)'}`);
 });
 
 // Планировщик: очередь — каждые 30 с; ночная сверка — раз в день после WA_RECONCILE_AT (04:50 по Израилю)
@@ -34,6 +34,7 @@ setInterval(async () => {
     await service.processDue();
     await service.processAiDue();
     await service.processSpotDue(); // воронка Spot (A1n, A2n, A3, A4) и B3
+    await service.processLeadDue(); // «сам написал» → Spot (повторы очереди SPOT_LEAD_REPORT)
     if (cfg.MODE !== 'off' && cfg.KINDS.includes('reminder') && service.reconcileDue()) await service.reconcile();
   } catch (e) { console.error('[wa] планировщик:', e.message); }
 }, 30e3);

@@ -108,7 +108,7 @@ function createApp({ cfg, service, store, provider }) {
 
   app.get('/health', (req, res) => res.json({ ok: true, version: cfg.VERSION, mode: cfg.MODE, kinds: cfg.KINDS, provider: provider.name, providerConfigured: provider.configured(), mc: cfg.MC ? cfg.MC.AI : 'off',
     mcCoins: cfg.MC && cfg.MC.coins ? cfg.MC.coins.mode : 'off', learn: cfg.LEARN ? 'on' : 'off', learnedRules: store.q.rulesActive.all().length,
-    mcSpot: service.spotCounts ? service.spotCounts() : { mode: 'off' } }));
+    mcSpot: service.spotCounts ? service.spotCounts() : { mode: 'off' }, leadReport: service.leadCounts ? service.leadCounts() : { mode: 'off' } }));
 
   // ---------- вебхук провайдера: сырое тело нужно для подписи ----------
   app.post('/wa/webhook', express.raw({ type: '*/*', limit: '1mb' }), (req, res) => {

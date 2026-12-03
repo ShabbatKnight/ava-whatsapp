@@ -96,7 +96,10 @@ function loadConfig(env = process.env) {
         // независимый от MC_SPOT: off (по умолчанию) | dry | on. Работает только при MC_SPOT=dry|on (при off вход /registered ничего не делает).
         confirm: (() => { const v = String(env.MC_SPOT_CONFIRM || 'off').toLowerCase(); return ['off', 'dry', 'on'].includes(v) ? v : 'off'; })(),
         confirmStaleMin: Number(env.MC_SPOT_CONFIRM_STALE_MIN || 30), // A2r не отправлен за N мин (рестарт, пауза) — уже не «мгновенный», пропуск
-        url: String(env.SPOT_URL || '').replace(/\/$/, ''),          // ava-spot-server: GET /api/spot/mc-status (Bearer WA_INTERNAL_TOKEN)
+        url: String(env.SPOT_URL || '').replace(/\/$/, ''),
+        // 0.8.2: человек сам написал (директ / WhatsApp) → POST ${SPOT_URL}/api/spot/lead (Spot ставит метку Wix «Ads: Lead»).
+        // off (по умолчанию) | on. Раз на человека в сутки, повторы при сетевой ошибке / 5xx (раз в 5 мин, до 2 ч).
+        lead: String(env.SPOT_LEAD_REPORT || 'off').toLowerCase() === 'on' ? 'on' : 'off',          // ava-spot-server: GET /api/spot/mc-status (Bearer WA_INTERNAL_TOKEN)
         introMin: Number(env.MC_SPOT_INTRO_MIN || 60),             // A1i «знакомство»: скан + 60 мин, раз на визит, в день визита 09:00–22:00
         introUrl: String(env.MC_SPOT_INTRO_URL ?? 'https://www.instagram.com/reel/DdUUeIlAeRx/').trim(), // ссылка в тексте A1i (рилс студии); пустая — A1i не планируется
         introFor: String(env.MC_SPOT_INTRO_FOR || 'unregistered').toLowerCase() === 'all' ? 'all' : 'unregistered', // A1i только незарегистрированным (раздел 20)

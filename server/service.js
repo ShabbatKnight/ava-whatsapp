@@ -8,6 +8,7 @@ const crypto2 = require('crypto');
 const { guard } = require('./ai');
 const { isMcKey, mcId, mcRules, CHANNEL_LABEL } = require('./manychat');
 const { createMcCoins } = require('./mcCoins');
+const { createLeadReporter } = require('./leadReport');
 const { createMcSpot, createSpotApi } = require('./mcSpot');
 const { checkRule, similar, changed, activeRuleTexts } = require('./learn');
 
@@ -23,7 +24,7 @@ function isStop(text) {
   return STOP_WORDS.has(t);
 }
 
-function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null, ai = null, manychat = null, learner = null, loyalty = null, spotApi = null }) {
+function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null, ai = null, manychat = null, learner = null, loyalty = null, spotApi = null, leadFetch = null }) {
   const { q } = store;
   const iso = (t = now()) => new Date(t).toISOString();
   const allowlist = new Set(cfg.TEST_ALLOWLIST.map((p) => toE164(p)).filter(Boolean));
@@ -413,6 +414,12 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     send: (key, text, buttons, why) => sendMcCard(key, text, buttons, why, 'spot'),
     humanActive: (key) => humanActive(key), isStop, mcMeta });
 
+  // «человек сам написал» → Spot метит гостя «Ads: Lead» (0.8.2, SPOT_LEAD_REPORT) — server/leadReport.js
+  const lead = createLeadReporter({ cfg, q, now, log, ...(leadFetch ? { fetchImpl: leadFetch } : {}) });
+  function reportLead(p) {
+    try { const r = lead.report(p); if (r && r.done) r.done.catch(() => {}); return r; } catch (e) { log('error', `lead: ${e.message}`); return null; }
+  }
+
   // ---------- ManyChat: новый подписчик (/mc/follow) ----------
   // Синхронно: ManyChat ждёт текст приветствия в ответе External Request (Response mapping → поле ava_welcome).
   function handleMcFollow(m) {
@@ -469,6 +476,8 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       try { spot.onHandoff(key); } catch (e) { log('error', `Spot handoff (bot_off): ${e.message}`, ctx); }
     }
     q.msgAdd.run(key, iso(), 'in', null, m.text);
+    // сообщение человека (не пустое, не STOP) → Spot (метка «Ads: Lead»); фоном, раз в сутки
+    const leadRes = m.text && !isStop(m.text) ? reportLead({ channel: 'ig', mc: m.id, email: (q.kvGet.get(`mcemail:${key}`) || {}).v || null, at: iso() }) : null;
     let spotRes = null;
     try { spotRes = spot.onInbound(key, m.text); } catch (e) { log('error', `Spot: ${e.message}`, ctx); }
     if (spotRes && spotRes.done) spotRes.done.catch(() => {});
@@ -477,12 +486,12 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     if (bonus && !bonus.toAi) {
       const id = q.inboxAdd.run(iso(), key, m.text, null, 'coins').lastInsertRowid;
       log('info', `ManyChat ${m.channel}: email для бонуса — без ИИ`, ctx);
-      return { status: 'coins', id, done: bonus.done };
+      return { status: 'coins', id, done: bonus.done, lead: leadRes };
     }
     const status = aiModeFor(key) === 'off' ? 'human' : 'new';
     const id = q.inboxAdd.run(iso(), key, m.text, null, status).lastInsertRowid;
     log('info', `ManyChat ${m.channel}: входящее${status === 'human' ? ' (MC_AI=off — только сохранено)' : ''}`, ctx);
-    return { status: 'stored', id, done: bonus ? bonus.done : null };
+    return { status: 'stored', id, done: bonus ? bonus.done : null, lead: leadRes };
   }
 
   const humanActive = (phone) => {
@@ -529,6 +538,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
           continue;
         }
         q.msgAdd.run(phone, ev.at || iso(), 'in', null, String(ev.text || '').slice(0, 2000));
+        if (!ev.button) reportLead({ channel: 'wa', phone, at: ev.at || iso() }); // нажатие кнопки шаблона — не «сам написал»
         const status = cfg.AI === 'off' ? 'human' : 'new'; // new — ИИ ответит через AI_DEBOUNCE_SEC после последнего сообщения
         q.inboxAdd.run(iso(), phone, String(ev.text || '').slice(0, 2000), ev.messageId || null, status);
         out.push('inbound');
@@ -808,7 +818,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   }
 
   return { enqueue, processDue, planReminder, handleWixReminder, planConfirm, handleWixConfirm, resolveReschedule, reconcile, reconcileDue, handleEvents, handleInbox,
-    ai, handleAiBatch, processAiDue, handleMcInbound, handleMcFollow, handleMcStory, handleSpotScan, handleSpotClick, handleSpotRegistered, processSpotDue, spotCounts: () => spot.counts(), spotInspect: () => spot.inspect, mcMeta, chatInfo, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
+    ai, handleAiBatch, processAiDue, handleMcInbound, handleMcFollow, handleMcStory, handleSpotScan, handleSpotClick, handleSpotRegistered, processSpotDue, processLeadDue: () => lead.processDue(), leadCounts: () => lead.counts(), spotCounts: () => spot.counts(), spotInspect: () => spot.inspect, mcMeta, chatInfo, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
     sendText, windowOpen, humanActive, unstop, stats, log, isStop,
     learnFromEdit, activeRules, revokeRule, listRules, ruleLink, rulesLink, checkRuleLink, checkRulesLink };
 }
