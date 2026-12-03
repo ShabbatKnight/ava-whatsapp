@@ -184,7 +184,7 @@ function createApp({ cfg, service, store, provider }) {
     });
   }
   // /mc/spot/registered — ava-spot-server после формы гостя с mc. Authorization: Bearer WA_INTERNAL_TOKEN.
-  // Тело { mc, eventId, name, lang, galleryUrl, giftUrl, closesAt, regAt, emailOptOut } → { ok, duplicate, A3, A4 }
+  // Тело { mc, eventId, name, lang, galleryUrl, giftUrl, closesAt, regAt, emailOptOut, marketing, giftDeadline, offerUrl } → { ok, duplicate, deadline, lastDmAt, A3, A4 }
   app.post('/mc/spot/registered', (req, res) => {
     const auth = String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
     if (!cfg.INTERNAL_TOKEN || !safeEq(auth, cfg.INTERNAL_TOKEN)) return res.status(401).json({ ok: false, error: 'unauthorized' });

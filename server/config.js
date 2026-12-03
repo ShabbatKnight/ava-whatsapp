@@ -109,6 +109,7 @@ function loadConfig(env = process.env) {
         a4EndMarginMin: Number(env.MC_SPOT_A4_END_MARGIN_MIN || 15), // A4 — не позже windowEnd − 15 мин
         gapHours: Number(env.MC_SPOT_GAP_HOURS || 3),              // A4 ≥ A3 + 3 ч
         marginMin: Number(env.MC_SPOT_WINDOW_MARGIN_MIN || 30),    // окно = T_last + 24 ч − 30 мин
+        windowSafetyMin: Number(env.MC_SPOT_WINDOW_SAFETY_MIN || 5), // A3/A4 при планировании — не позже windowEnd − 5 мин (при отправке проверка строгая)
         hours: env.MC_SPOT_HOURS || '10:00-20:00',                 // A3, A4, B3 (шаббат для DM снят — раунд 7)
         visitHours: env.MC_SPOT_VISIT_HOURS || '09:00-22:00',      // A1i (день визита)
         e1A3: env.MC_SPOT_E1_A3 || '12:00',                        // в день e1 A3 не раньше (если A3 переносится на следующий день)

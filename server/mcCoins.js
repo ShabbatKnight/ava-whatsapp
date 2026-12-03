@@ -235,14 +235,25 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
       }
       let r = null; let err = null;
       if (!spotStory) err = new Error('Spot story API not configured');
-      else { try { r = await spotStory(mcId(key)); } catch (e) { err = e; } }
+      else {
+        // таймаут — один повтор (Spot идемпотентен: idempotencyKey); второй таймаут — Влад проверяет Loyalty перед ручным начислением
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          err = null;
+          try { r = await spotStory(mcId(key)); } catch (e) { err = e; }
+          if (!(err && /таймаут|timeout/i.test(err.message)) || attempt === 2) break;
+          log('warn', `ManyChat story (гость Spot): ${err.message} — повтор`, { phone: key });
+        }
+      }
       if (r && r.notFound) { spotNotFound = true; log('info', 'ManyChat story: Spot не нашёл гостя — обычная ветка сторис', { phone: key }); }
     if (!spotNotFound) {
       const lang = (r && ['he', 'en', 'ru'].includes(r.lang)) ? r.lang : nameLang;
       if (err || !r || r.ok === false) {
         const why = err ? err.message : String((r && r.reason) || 'error');
         log('error', `ManyChat story (гость Spot): Spot не начислил — ${why}`, { phone: key });
-        await tg(`⚠️ <b>Spot story coins NOT awarded — award manually</b>\n${who(meta, key)}\n${esc(why.slice(0, 200))}`);
+        const timedOut = Boolean(err && /таймаут|timeout/i.test(err.message));
+        await tg(timedOut
+          ? `⚠️ <b>Spot story coins: timeout twice — award manually — CHECK Wix Loyalty first (Spot may have awarded)</b>\n${who(meta, key)}\n${esc(why.slice(0, 200))}`
+          : `⚠️ <b>Spot story coins NOT awarded — award manually</b>\n${who(meta, key)}\n${esc(why.slice(0, 200))}`);
         return reply(key, T.storyThanks[lang](), 'story thanks (Spot error)');
       }
       if (r.awarded) {

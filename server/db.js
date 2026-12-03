@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS mc_spot (
   event_id TEXT, name TEXT, lang TEXT, gallery_url TEXT, gift_url TEXT, closes_at TEXT, email_opt_out INTEGER DEFAULT 0,
   stopped_at TEXT, stop_reason TEXT, replied_a4_at TEXT, name_conflict INTEGER DEFAULT 0, gift_deadline TEXT, marketing INTEGER DEFAULT 1, offer_url TEXT, no_deadline INTEGER DEFAULT 0,
   prev_reg_at TEXT, prev_event_id TEXT, prev_closes_at TEXT, prev_marketing INTEGER, prev_opt INTEGER, -- прошлая регистрация (письма её цепочки)
+  last_click_at TEXT, -- последнее нажатие кнопки в этом визите (повторное нажатие сдвигает A3)
   last_reg_at TEXT, -- последняя регистрация того же события (повтор формы / пара): d0 = last_reg_at + 5 мин
   updated_at TEXT NOT NULL
 );
@@ -98,7 +99,7 @@ CREATE TABLE IF NOT EXISTS links (
 
   // миграция: колонка name_conflict (базы, созданные ранними сборками 0.8.0)
   const spotCols = db.prepare('PRAGMA table_info(mc_spot)').all().map((c) => c.name);
-  for (const [c, def] of [['name_conflict', 'INTEGER DEFAULT 0'], ['gift_deadline', 'TEXT'], ['marketing', 'INTEGER DEFAULT 1'], ['offer_url', 'TEXT'], ['no_deadline', 'INTEGER DEFAULT 0'], ['prev_reg_at', 'TEXT'], ['prev_event_id', 'TEXT'], ['prev_closes_at', 'TEXT'], ['prev_marketing', 'INTEGER'], ['prev_opt', 'INTEGER'], ['last_reg_at', 'TEXT']]) if (!spotCols.includes(c)) db.exec(`ALTER TABLE mc_spot ADD COLUMN ${c} ${def}`);
+  for (const [c, def] of [['name_conflict', 'INTEGER DEFAULT 0'], ['gift_deadline', 'TEXT'], ['marketing', 'INTEGER DEFAULT 1'], ['offer_url', 'TEXT'], ['no_deadline', 'INTEGER DEFAULT 0'], ['prev_reg_at', 'TEXT'], ['prev_event_id', 'TEXT'], ['prev_closes_at', 'TEXT'], ['prev_marketing', 'INTEGER'], ['prev_opt', 'INTEGER'], ['last_reg_at', 'TEXT'], ['last_click_at', 'TEXT']]) if (!spotCols.includes(c)) db.exec(`ALTER TABLE mc_spot ADD COLUMN ${c} ${def}`);
 
   const q = {
     insertSend: db.prepare(`INSERT OR IGNORE INTO sends (key,kind,ref,phone,lang,template,params,button,meta,status,send_at,created_at,updated_at)
@@ -172,9 +173,9 @@ CREATE TABLE IF NOT EXISTS links (
     ruleByDraft: db.prepare('SELECT * FROM learned_rules WHERE draft_id=?'),
     spotGet: db.prepare('SELECT * FROM mc_spot WHERE mc=?'),
     spotScan: db.prepare(`INSERT INTO mc_spot (mc,scan_at,last_at,updated_at) VALUES (@mc,@at,@at,@at)
-      ON CONFLICT(mc) DO UPDATE SET scan_at=@at, click_at=NULL, last_at=@at, updated_at=@at`),
-    spotClick: db.prepare(`INSERT INTO mc_spot (mc,click_at,last_at,updated_at) VALUES (@mc,@at,@at,@at)
-      ON CONFLICT(mc) DO UPDATE SET click_at=COALESCE(click_at,@at), last_at=@at, updated_at=@at`),
+      ON CONFLICT(mc) DO UPDATE SET scan_at=@at, click_at=NULL, last_click_at=NULL, last_at=@at, updated_at=@at`),
+    spotClick: db.prepare(`INSERT INTO mc_spot (mc,click_at,last_click_at,last_at,updated_at) VALUES (@mc,@at,@at,@at,@at)
+      ON CONFLICT(mc) DO UPDATE SET click_at=COALESCE(click_at,@at), last_click_at=@at, last_at=@at, updated_at=@at`),
     spotLast: db.prepare('UPDATE mc_spot SET last_at=?, updated_at=? WHERE mc=?'),
     // STOP навсегда — и до первого скана (строка создаётся)
     spotStopAny: db.prepare(`INSERT INTO mc_spot (mc,stopped_at,stop_reason,updated_at) VALUES (?,?,?,?)
@@ -224,6 +225,8 @@ CREATE TABLE IF NOT EXISTS links (
     jobLastSent: db.prepare("SELECT MAX(sent_at) at FROM mc_jobs WHERE mc=? AND id<>? AND step IN ('A3','A4','B3') AND status IN ('sent', ?)"), // ? = 'dry' в dry, иначе 'sent'
     // последнее A1i контакта (A1i ↔ A3 ≥ 30 мин)
     jobLastA1i: db.prepare("SELECT MAX(sent_at) at FROM mc_jobs WHERE mc=? AND step='A1i' AND status IN ('sent', ?)"),
+    // последнее реально отправленное серверное DM воронки A (A1i/A3/A4) — для d0 в Spot (раунд 14: d0 ≥ lastDmAt + 30 мин)
+    jobLastDm: db.prepare("SELECT MAX(sent_at) at FROM mc_jobs WHERE mc=? AND step IN ('A1i','A3','A4') AND status='sent'"),
     jobCounts: db.prepare('SELECT step, status, COUNT(*) n FROM mc_jobs WHERE created_at>=? GROUP BY step, status'),
     jobsStuck: db.prepare("SELECT * FROM mc_jobs WHERE status='sending' AND updated_at<?"),
     linkAdd: db.prepare('INSERT OR IGNORE INTO links (code,booking_id,lang,created_at) VALUES (?,?,?,?)'),

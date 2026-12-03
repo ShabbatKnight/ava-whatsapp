@@ -1073,3 +1073,78 @@ test('Р13-7: marketing=false (без emailOptOut) — A3 только с гал
   assert.equal(job(u, 'A4').status, 'skipped'); assert.match(job(u, 'A4').reason, /marketing=false/);
   assert.equal(u.MC.texts().filter((x) => /שמחים שנהניתם/.test(x)).length, 0);
 });
+
+// ---------- раунд 14 ----------
+test('Р14-1: нажатие вт 13:26, рег ср 09:47 — A3 ставится на windowEnd − 5 мин и уходит (не в момент закрытия окна)', async () => {
+  const s = setup({}, '2026-12-08T11:00:00Z');
+  s.now.set('2026-12-08T11:26:00Z'); s.service.handleSpotClick(m()); // вт 13:26 → окно до ср 12:56
+  s.now.set('2026-12-09T07:47:00Z'); s.service.handleSpotRegistered(reg({ regAt: '2026-12-09T07:47:00Z', eventId: 'ev-0912', closesAt: '2026-12-16T22:00:00Z' }));
+  assert.equal(job(s, 'A3').send_at, '2026-12-09T10:51:00.000Z', 'ср 12:51 = windowEnd 12:56 − 5');
+  await at(s, '2026-12-09T10:51:00Z');
+  assert.equal(job(s, 'A3').status, 'sent');
+});
+
+test('Р14-2: скан 12:00, нажатие 12:01, рег 12:03, повторное нажатие 15:30 → A3 ≥ 16:30', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T10:00:00Z', '2026-12-06T10:01:00Z', '2026-12-06T10:03:00Z');
+  assert.equal(job(s, 'A3').send_at, '2026-12-06T14:03:00.000Z');
+  s.now.set('2026-12-06T13:30:00Z'); s.service.handleSpotClick(m());
+  const row = s.store.q.spotGet.get(ID);
+  assert.equal(row.click_at, '2026-12-06T10:01:00.000Z'); assert.equal(row.last_click_at, '2026-12-06T13:30:00.000Z');
+  assert.ok(Date.parse(job(s, 'A3').send_at) >= Z('2026-12-06T14:30:00Z'), job(s, 'A3').send_at);
+  // и при отправке: задание раньше → пересчёт
+  s.store.db.prepare("UPDATE mc_jobs SET send_at='2026-12-06T14:03:00.000Z' WHERE id=?").run(job(s, 'A3').id);
+  await at(s, '2026-12-06T14:03:00Z');
+  assert.equal(job(s, 'A3').status, 'scheduled'); assert.ok(Date.parse(job(s, 'A3').send_at) >= Z('2026-12-06T14:30:00Z'));
+});
+
+test('Р14-3: /mc/spot/registered отдаёт lastDmAt (A1i ушёл 16:31, рег 16:40); A1i в ближайшие 30 мин после рег — на d0 + 30', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  s.now.set('2026-12-06T13:31:00Z'); s.service.handleSpotScan(m()); // 15:31
+  await at(s, '2026-12-06T14:31:00Z'); // A1i 16:31
+  assert.equal(job(s, 'A1i').status, 'sent');
+  s.now.set('2026-12-06T14:40:00Z');
+  const r = s.service.handleSpotRegistered(reg({ regAt: '2026-12-06T14:40:00Z' }));
+  assert.equal(r.json.lastDmAt, '2026-12-06T14:31:00.000Z');
+  const t = setup({}, '2026-12-06T09:00:00Z');
+  t.now.set('2026-12-06T10:00:00Z'); t.service.handleSpotScan(m()); // A1i 13:00
+  t.now.set('2026-12-06T10:45:00Z');
+  const r2 = t.service.handleSpotRegistered(reg({ regAt: '2026-12-06T10:45:00Z' })); // d0 12:50 → A1i 13:00 ближе 30 мин → 13:20
+  assert.equal(r2.json.lastDmAt, null);
+  assert.equal(job(t, 'A1i').send_at, '2026-12-06T11:20:00.000Z');
+});
+
+test('Р14-4 (S5b): пара — первая 21:03, вторая 23:40 → A3 ≥ e1 второй почты + 45 мин', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T18:58:00Z', '2026-12-06T19:00:00Z', '2026-12-06T19:03:00Z'); // вс 21:03
+  assert.equal(job(s, 'A3').send_at, '2026-12-07T10:00:00.000Z', 'пн 12:00');
+  s.now.set('2026-12-06T21:40:00Z'); s.service.handleSpotRegistered(reg({ regAt: '2026-12-06T21:40:00Z' })); // вс 23:40
+  const e1b = e1AtFor(Z('2026-12-06T21:40:00Z'), { tz: 'Asia/Jerusalem', eventDay: null });
+  assert.equal(e1b, Z('2026-12-07T09:40:00Z'), 'e1 второй почты — пн 11:40');
+  assert.ok(Date.parse(job(s, 'A3').send_at) >= e1b + 45 * M, job(s, 'A3').send_at);
+  await at(s, job(s, 'A3').send_at);
+  assert.equal(job(s, 'A3').status, 'sent');
+});
+
+test('Р14-5: сторис гостя Spot — таймаут Spot: один повтор; второй таймаут — Telegram «CHECK Wix Loyalty first»', async () => {
+  const s = setup({ MC_COINS: 'on' }, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m());
+  let n = 0;
+  s.S.api.story = async () => { n++; if (n === 1) throw new Error('mc-story: таймаут'); return { ok: true, awarded: true, amount: 5, lang: 'he', name: 'Dana' }; };
+  await s.service.handleMcStory(m());
+  assert.equal(n, 2); assert.ok(s.N.tg.some((x) => /awarded by Spot/.test(x)));
+  const t = setup({ MC_COINS: 'on' }, '2026-12-06T09:00:00Z');
+  t.service.handleSpotScan(m());
+  let k = 0;
+  t.S.api.story = async () => { k++; throw new Error('mc-story: таймаут'); };
+  await t.service.handleMcStory(m());
+  assert.equal(k, 2);
+  assert.ok(t.N.tg.some((x) => /award manually — CHECK Wix Loyalty first \(Spot may have awarded\)/.test(x)));
+  // не таймаут (502) — без повтора, обычное «award manually»
+  const u = setup({ MC_COINS: 'on' }, '2026-12-06T09:00:00Z');
+  u.service.handleSpotScan(m());
+  let c = 0;
+  u.S.api.story = async () => { c++; throw new Error('mc-story 502'); };
+  await u.service.handleMcStory(m());
+  assert.equal(c, 1); assert.ok(u.N.tg.some((x) => /Spot story coins NOT awarded — award manually/.test(x)));
+});
