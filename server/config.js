@@ -60,6 +60,18 @@ function loadConfig(env = process.env) {
     CONFIRM_WAIT_MIN: Number(env.WA_CONFIRM_WAIT_MIN || 60),
     CONFIRM_POLL_MIN: Number(env.WA_CONFIRM_POLL_MIN || 2),
     RESCHEDULE_CUTOFF_H: Number(env.WA_RESCHEDULE_CUTOFF_H || 24),   // правило студии: бесплатный перенос до 24 ч
+    // 0.9.0 — перенос по просьбе клиента в чате (WhatsApp / ManyChat): реальные свободные слоты той же услуги из Wix.
+    // off (по умолчанию) — как раньше (ИИ даёт ссылку /b/ или передаёт Владу); dry — слоты ищутся, Владу строка в Telegram,
+    // клиенту ничего нового, Wix не меняется; on — клиенту 2–3 варианта; ≥ 24 ч — ссылка самопереноса, < 24 ч — запрос Владу
+    // с кнопкой, и только после неё сервер переносит запись в Wix и бот пишет «перенесли».
+    RESCHEDULE: {
+      mode: (() => { const v = String(env.RESCHEDULE_SLOTS || 'off').toLowerCase(); return ['off', 'dry', 'on'].includes(v) ? v : 'off'; })(),
+      offerN: Math.min(3, Math.max(2, Number(env.RESCHEDULE_OFFER_N || 3))),   // сколько вариантов предлагать (2–3)
+      searchDays: Number(env.RESCHEDULE_SEARCH_DAYS || 14),                     // искать слоты на N дней вперёд
+      leadMin: Number(env.RESCHEDULE_LEAD_MIN || 120),                          // слот не раньше чем через N мин
+      gapMin: Number(env.RESCHEDULE_GAP_MIN || 60),                             // между предложенными вариантами не меньше N мин
+      offerTtlH: Number(env.RESCHEDULE_OFFER_TTL_H || 24),                       // сколько живёт предложение / запрос Владу
+    },
     SITE_URL: (env.WA_SITE_URL || 'https://www.anivea.com').replace(/\/$/, ''),
     STUDIO_WA: String(env.WA_STUDIO_WA || env.TELNYX_FROM || '+972549928837').replace(/\D/g, ''), // для wa.me на служебных страницах
 

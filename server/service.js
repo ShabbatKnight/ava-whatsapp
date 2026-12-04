@@ -11,6 +11,7 @@ const { createMcCoins } = require('./mcCoins');
 const { createLeadReporter } = require('./leadReport');
 const { createMcSpot, createSpotApi } = require('./mcSpot');
 const { checkRule, similar, changed, activeRuleTexts } = require('./learn');
+const { createReschedule, TEXT: RS_TEXT, langOf: rsLangOf } = require('./reschedule');
 
 const STOP_WORDS = new Set(['stop', 'unsubscribe', 'הסר', 'הסרה', 'להסיר', 'стоп', 'отписаться', 'отписка', 'отписать']);
 const STOP_REPLY = {
@@ -568,6 +569,15 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       .sort((a, b) => Date.parse(a.startDate) - Date.parse(b.startDate)).slice(0, 3);
   }
 
+  // все ближайшие брони (кэш 10 мин, общий с upcomingFor) — для поиска записи по телефону/email (перенос, 0.9.0)
+  async function upcomingAll() {
+    if (!ctxCache.list || now() - ctxCache.at > 10 * 60e3) {
+      ctxCache.list = await wix.bookingsBetween(iso(now() - 12 * 3600e3), iso(now() + 120 * 24 * 3600e3));
+      ctxCache.at = now();
+    }
+    return ctxCache.list;
+  }
+
   // «Данные из системы» для модели: время сейчас, запись клиента и ссылка переноса (если перенос онлайн ещё возможен)
   async function buildContext(phone) {
     if (isMcKey(phone)) return buildMcContext(phone);
@@ -652,6 +662,15 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       if (mc) await mcHandedOff(phone);
       return 'handoff';
     }
+    // 0.9.0: просьба о переносе — реальные слоты из Wix (RESCHEDULE_SLOTS). null — не про перенос (или dry) → обычный ИИ
+    if (resched.mode() !== 'off') {
+      let r = null;
+      try { r = await resched.onBatch(phone, rows.map((x) => x.text || '')); } catch (e) {
+        log('error', `перенос: ${e.message}`, { phone });
+        r = resched.mode() === 'on' ? { action: 'handoff', reply: RS_TEXT.handoff[rsLangOf(texts, cfg.DEFAULT_LANG)], reason: `reschedule flow error: ${String(e.message).slice(0, 80)}`, urgency: 'normal', rs: true } : null;
+      }
+      if (r) return applyDecision(phone, r, { ids, texts, base, mode, mark, mc });
+    }
     if (!ai || !ai.configured()) { mark('ai_off', null, 'ключ модели не задан'); return 'ai_off'; }
 
     const since = iso(now() - 7 * 24 * 3600e3);
@@ -666,9 +685,15 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       return 'error';
     }
     if (d.action === 'none') { mark('no_reply', null, 'ответ не нужен'); return 'none'; }
+    return applyDecision(phone, d, { ids, texts, base, mode, mark, mc });
+  }
 
+  // Что сделать с решением (ИИ или потока переноса): передача Владу, черновик или отправка клиенту.
+  // d.rs — текст написал сервер (поток переноса): guard не нужен (текст «перенесли» сервер шлёт только из resched.decide после Wix),
+  // но режим канала (draft/on) соблюдается так же, как для ответов ИИ.
+  async function applyDecision(phone, d, { ids, texts, base, mode, mark, mc }) {
     if (humanActive(phone)) { mark('human', d.reply, 'Влад ответил, пока думал ИИ'); return 'human'; }
-    const problem = guard(d.reply, { studioDigits: cfg.STUDIO_WA });
+    const problem = d.rs ? null : guard(d.reply, { studioDigits: cfg.STUDIO_WA });
 
     if (d.action === 'handoff') {
       let ack = null;
@@ -685,12 +710,12 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     // reply
     if (mode === 'draft' || problem) {
       const id = q.draftAdd.run(phone, iso(), 'draft', JSON.stringify(ids), JSON.stringify(texts), d.reply, JSON.stringify(d), 'pending').lastInsertRowid;
-      await notify('draft', { ...base, reply: d.reply, link: draftLink(id), note: problem ? `held back: ${problem}` : null });
-      mark('drafted', d.reply, problem ? `проверка: ${problem}` : 'черновик Владу');
+      await notify('draft', { ...base, reply: d.reply, link: draftLink(id), note: problem ? `held back: ${problem}` : (d.rs ? 'reschedule flow (real Wix slots)' : null) });
+      mark('drafted', d.reply, problem ? `проверка: ${problem}` : (d.rs ? 'перенос: черновик Владу' : 'черновик Владу'));
       return 'drafted';
     }
-    await sendTo(phone, d.reply, 'ИИ-ответ', 'ai');
-    mark('answered', d.reply, null);
+    await sendTo(phone, d.reply, d.rs ? 'перенос' : 'ИИ-ответ', d.rs ? 'rs' : 'ai');
+    mark('answered', d.reply, d.rs ? 'перенос' : null);
     return 'answered';
   }
 
@@ -802,6 +827,14 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     return { ...d, history, windowOpen: windowOpen(d.phone), phoneMasked: isMcKey(d.phone) ? ci.display : mask(d.phone), channel: ci.channel, channelLabel: ci.label, chatUrl: ci.chatUrl };
   }
 
+  // ---------- перенос по просьбе клиента (0.9.0, RESCHEDULE_SLOTS) ----------
+  const resched = createReschedule({ cfg, q, wix, now, log, notify, upcomingAll, isMcKey, chatInfo, sign,
+    history: (key) => q.msgHistory.all(key, iso(now() - 7 * 24 * 3600e3), 30),
+    mcEmail: (key) => (q.kvGet.get(`mcemail:${key}`) || {}).v || null });
+  const decideReschedule = (id, action) => resched.decide(id, action, (...a) => sendTo(...a));
+  const rescheduleView = (id) => resched.view(id);
+  const checkRescheduleLink = (id, e, s) => checkSig(`rs.${id}.${e}`, e, s);
+
   // ---------- админка ----------
   // сброс тестового контакта ManyChat (админка, вручную): гость Spot, пометка «приветствие подавлено», отправленное приветствие B1,
   // задания воронок. Коины и Wix не трогаем. Только для тестовых аккаунтов — после сброса контакт снова получит приветствие/воронку.
@@ -832,13 +865,15 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       lastReconcile: (q.kvGet.get('last_reconcile') || {}).v || null,
       learn: cfg.LEARN ? 'on' : 'off', learnedRules: q.rulesActive.all().length,
       mcSpot: spot.counts(),
+      reschedule: { mode: resched.mode(), recent: q.rsRecent.all(20).map((r) => ({ id: r.id, chat: isMcKey(r.chat) ? r.chat : mask(r.chat), status: r.status, at: r.updated_at, error: r.error })) },
     };
   }
 
   return { enqueue, processDue, planReminder, handleWixReminder, planConfirm, handleWixConfirm, resolveReschedule, reconcile, reconcileDue, handleEvents, handleInbox,
     ai, handleAiBatch, processAiDue, handleMcInbound, handleMcFollow, handleMcStory, handleSpotScan, handleSpotClick, handleSpotRegistered, processSpotDue, processLeadDue: () => lead.processDue(), leadCounts: () => lead.counts(), spotCounts: () => spot.counts(), spotInspect: () => spot.inspect, mcMeta, chatInfo, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
     sendText, windowOpen, humanActive, unstop, resetMcContact, stats, log, isStop,
-    learnFromEdit, activeRules, revokeRule, listRules, ruleLink, rulesLink, checkRuleLink, checkRulesLink };
+    learnFromEdit, activeRules, revokeRule, listRules, ruleLink, rulesLink, checkRuleLink, checkRulesLink,
+    decideReschedule, rescheduleView, checkRescheduleLink };
 }
 
 module.exports = { createService, isStop, STOP_REPLY };

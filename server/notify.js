@@ -41,9 +41,15 @@ function createNotifier({ token, chatId, base = 'https://api.telegram.org' }, fe
     return send(html, [[{ text: '↩️ Undo', url: undoUrl }, { text: '📋 All rules', url: allUrl }]]);
   }
 
+  // 0.9.0: клиент просит перенос < 24 ч и выбрал слот → Влад подтверждает на странице /rs/<id> (там кнопки Confirm / Decline)
+  async function reschedule({ phone, channel = 'WhatsApp', chatUrl, oldWhen, newWhen, hoursLeft, link }) {
+    const html = `🔁 <b>Reschedule request</b> · ${esc(channel)} — less than 24 h before the session (${esc(hoursLeft)} h left)\n<code>${esc(phone)}</code>\n\nNow: ${esc(oldWhen)}\nClient picked: <b>${esc(newWhen)}</b> (free in Wix right now)\n\nNothing is changed until you confirm. The client was told the request is with the team.`;
+    return send(html, [[{ text: '✅ Review & confirm move', url: link }], [chatBtn(phone, chatUrl)]]);
+  }
+
   async function alert(text) { return send(`⚠️ <b>ava-whatsapp</b>: ${esc(text)}`); }
 
-  return { draft, handoff, learned, alert, configured, send };
+  return { draft, handoff, learned, reschedule, alert, configured, send };
 }
 
 module.exports = { createNotifier, esc };

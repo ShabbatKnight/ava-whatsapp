@@ -310,11 +310,11 @@ Please send the session date and the approximate time range of the missing photo
 
 **Ответ клиенту**
 
-Спасибо за тёплые слова 🤍 Очень рады, что вам понравилась съёмка! Если захотите оставить отзыв, вот наша страница в Google Картах [https\://maps.app.goo.gl/svtNWjyLar3SoK7V7](https://maps.app.goo.gl/svtNWjyLar3SoK7V7)
+Спасибо за тёплые слова 🤍 Очень рады, что вам понравилась съёмка! Если захотите оставить отзыв, вот наша страница в Google Картах [https\://maps.app.goo.gl/svtNWjyLar3SoK7V7](https://maps.app.goo.gl/svtNWjyLar3SoK7V7) Если будете писать отзыв — расскажите, с кем вы пришли и по какому поводу. Это помогает другим понять, подойдёт ли AVA им.
 
-Thank you for the kind words 🤍 We’re so glad you enjoyed the shoot! If you’d like to leave a review, here’s our Google Maps listing [https\://maps.app.goo.gl/svtNWjyLar3SoK7V7](https://maps.app.goo.gl/svtNWjyLar3SoK7V7)
+Thank you for the kind words 🤍 We’re so glad you enjoyed the shoot! If you’d like to leave a review, here’s our Google Maps listing [https\://maps.app.goo.gl/svtNWjyLar3SoK7V7](https://maps.app.goo.gl/svtNWjyLar3SoK7V7) If you write a review, tell people who you came with and what the occasion was – it helps others see if AVA is right for them.
 
-תודה על המילים החמות 🤍 שמחנו שנהניתם מהצילומים! אם תרצו להשאיר ביקורת, הנה העמוד שלנו ב-Google Maps [https\://maps.app.goo.gl/svtNWjyLar3SoK7V7](https://maps.app.goo.gl/svtNWjyLar3SoK7V7)
+תודה על המילים החמות 🤍 שמחנו שנהניתם מהצילומים! אם תרצו להשאיר ביקורת, הנה העמוד שלנו ב-Google Maps [https\://maps.app.goo.gl/svtNWjyLar3SoK7V7](https://maps.app.goo.gl/svtNWjyLar3SoK7V7) אם תכתבו ביקורת – ספרו עם מי באתם ולאיזה אירוע. זה עוזר לאחרים להבין אם AVA מתאים גם להם.
 
 # Подарки и сертификаты 
 

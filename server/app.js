@@ -101,6 +101,18 @@ function rulesPage(rules, qs, msg) {
 ${rows || '<p>No active rules yet.</p>'}${old ? `<h3>Recently revoked</h3>${old}` : ''}</body></html>`;
 }
 
+// 0.9.0: страница подтверждения переноса для Влада (ссылка из Telegram, подписана, RESCHEDULE_OFFER_TTL_H). GET ничего не меняет.
+function reschedulePage(v, qs, msg) {
+  const open = v.status === 'requested';
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>AVA · reschedule</title><style>${PAGE_CSS}.d{background:#e8f0fe}</style></head>
+<body><p><b>self / AVA / photography</b> · Reschedule request #${v.id}${v.mode !== 'on' ? ` · mode ${escHtml(v.mode)} (Wix will not be changed)` : ''}</p><h1>${escHtml(v.display)}</h1>${msg ? `<p class="ok">${escHtml(msg)}</p>` : ''}
+<div class="r"><small>Now</small><div>${escHtml(v.oldWhen)}</div></div><div class="r d"><small>Client picked</small><div><b>${escHtml(v.newWhen)}</b></div></div>
+<p><small>On confirm the server re-reads the booking and checks the slot is still free, then moves the booking in Wix (Wix emails the client). Only after Wix returns the new time does the bot write to the client «moved». Status: ${escHtml(v.status)}${v.error ? ` — ${escHtml(v.error)}` : ''}</small></p>
+${open ? `<form method="post" action="/rs/${v.id}?${qs}"><button name="action" value="confirm">✅ Confirm — move in Wix</button></form>
+<form method="post" action="/rs/${v.id}?${qs}"><button name="action" value="decline" style="background:#eee;color:#111">Decline — I'll reply to the client myself</button></form>` : ''}
+</body></html>`;
+}
+
 function createApp({ cfg, service, store, provider }) {
   const app = express();
   app.disable('x-powered-by');
@@ -108,7 +120,7 @@ function createApp({ cfg, service, store, provider }) {
 
   app.get('/health', (req, res) => res.json({ ok: true, version: cfg.VERSION, mode: cfg.MODE, kinds: cfg.KINDS, provider: provider.name, providerConfigured: provider.configured(), mc: cfg.MC ? cfg.MC.AI : 'off',
     mcCoins: cfg.MC && cfg.MC.coins ? cfg.MC.coins.mode : 'off', learn: cfg.LEARN ? 'on' : 'off', learnedRules: store.q.rulesActive.all().length,
-    mcSpot: service.spotCounts ? service.spotCounts() : { mode: 'off' }, leadReport: service.leadCounts ? service.leadCounts() : { mode: 'off' } }));
+    mcSpot: service.spotCounts ? service.spotCounts() : { mode: 'off' }, leadReport: service.leadCounts ? service.leadCounts() : { mode: 'off' }, rescheduleSlots: cfg.RESCHEDULE ? cfg.RESCHEDULE.mode : 'off' }));
 
   // ---------- вебхук провайдера: сырое тело нужно для подписи ----------
   app.post('/wa/webhook', express.raw({ type: '*/*', limit: '1mb' }), (req, res) => {
@@ -248,6 +260,27 @@ function createApp({ cfg, service, store, provider }) {
     res.status(r.page === 'notfound' ? 404 : 200).send(infoPage(r.page, r.lang, cfg));
   });
 
+
+  // ---------- перенос < 24 ч: Влад подтверждает (0.9.0) ----------
+  app.get('/rs/:id', (req, res) => {
+    res.set('Cache-Control', 'no-store').set('Referrer-Policy', 'no-referrer');
+    const id = Number(req.params.id);
+    if (!service.checkRescheduleLink(id, req.query.e, req.query.s)) return res.status(403).send('Link expired or invalid.');
+    const v = service.rescheduleView(id);
+    if (!v) return res.status(404).send('Not found');
+    res.send(reschedulePage(v, `e=${encodeURIComponent(req.query.e)}&s=${encodeURIComponent(req.query.s)}`));
+  });
+  app.post('/rs/:id', express.urlencoded({ extended: false }), async (req, res) => {
+    res.set('Cache-Control', 'no-store').set('Referrer-Policy', 'no-referrer');
+    const id = Number(req.params.id);
+    if (!service.checkRescheduleLink(id, req.query.e, req.query.s)) return res.status(403).send('Link expired or invalid.');
+    let r;
+    try { r = await service.decideReschedule(id, String((req.body || {}).action || '')); } catch (e) { r = { ok: false, error: e.message }; }
+    const v = service.rescheduleView(id);
+    if (!v) return res.status(404).send('Not found');
+    const msg = r.ok ? (r.status === 'done' ? `Moved in Wix.${r.clientNotified ? ' Client notified.' : ' Client NOT notified in chat — write to them.'}` : r.status === 'dry' ? 'DRY: nothing changed in Wix.' : 'Declined — the client was told nothing.') : `Not done: ${r.error}`;
+    res.send(reschedulePage(v, `e=${encodeURIComponent(req.query.e)}&s=${encodeURIComponent(req.query.s)}`, msg));
+  });
 
   // ---------- черновики ИИ: Влад проверяет и отправляет ----------
   app.get('/ai/d/:id', (req, res) => {

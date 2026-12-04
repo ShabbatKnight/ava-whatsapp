@@ -25,10 +25,25 @@ function fakeWix() {
     async getContact(id) { return W.contacts.get(id) || null; },
     async getAnonymousToken(id) { if (W.tokenFail) throw new Error('Wix 403'); W.tokens++; return `tok_${id.slice(0, 8)}_${W.tokens}`; },
     async getServiceSlug(sid) { return W.slugs[sid] || null; },
+    // 0.9.0: свободные слоты и перенос (мок): W.slots — массив слотов в формате wix.listFreeSlots; W.slotsFail — ошибка Wix
+    async listFreeSlots(o) {
+      W.slotQueries.push(o);
+      if (W.slotsFail) throw new Error('Wix slots 500');
+      return W.slots.filter((x) => x.localStart >= o.fromLocal && x.localStart <= o.toLocal);
+    },
+    async rescheduleBooking(o) {
+      W.rescheduled.push(o);
+      if (W.rescheduleFail) throw new Error(W.rescheduleFail);
+      const b = W.bookings.get(o.bookingId);
+      if (!W.rescheduleNoop) { b.startDate = o.slot.startDate; b.endDate = o.slot.endDate; b.revision = String(Number(b.revision || 1) + 1); }
+      return { ...b };
+    },
   };
+  W.slots = []; W.slotQueries = []; W.rescheduled = []; W.slotsFail = false; W.rescheduleFail = null; W.rescheduleNoop = false;
   W.booking = (o) => {
     const b = { id: o.id, status: o.status || 'CONFIRMED', startDate: o.startDate, firstName: o.firstName || 'Dana', lastName: o.lastName || 'Levi',
-      phone: o.phone === undefined ? '054-111-2233' : o.phone, countryCode: 'IL', contactId: o.contactId || `c-${o.id}`, language: o.language || null, attendance: o.attendance || null, serviceId: o.serviceId === undefined ? 'svc-full' : o.serviceId };
+      phone: o.phone === undefined ? '054-111-2233' : o.phone, countryCode: 'IL', contactId: o.contactId || `c-${o.id}`, language: o.language || null, attendance: o.attendance || null, serviceId: o.serviceId === undefined ? 'svc-full' : o.serviceId,
+      email: o.email || '', endDate: o.endDate || null, revision: o.revision || '3', addOnIds: o.addOnIds || [], service: o.service || 'Full Body' };
     W.bookings.set(b.id, b);
     W.contacts.set(b.contactId, { id: b.contactId, locale: o.locale || null, labels: o.labels || [], phone: '', phoneCountry: 'IL' });
     return b;

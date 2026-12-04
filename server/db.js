@@ -102,6 +102,14 @@ CREATE TABLE IF NOT EXISTS lead_reports (
   source TEXT -- 0.8.3: реальный канал ig | fb | tt | wa (channel для Spot у ManyChat всегда 'ig')
 );
 CREATE INDEX IF NOT EXISTS lead_reports_due ON lead_reports(status, next_at);
+-- 0.9.0: перенос по просьбе клиента в чате. Одна строка — одна попытка переноса в одном чате (chat = телефон E.164 или mc:<id>).
+-- status: need_contact (ждём телефон/email) | offered (варианты отправлены) | requested (запрос Владу) | confirming | done |
+--         failed | declined | link (≥ 24 ч — дана ссылка самопереноса) | handoff | expired
+CREATE TABLE IF NOT EXISTS reschedules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, booking_id TEXT, old_start TEXT, lang TEXT NOT NULL,
+  offers TEXT, chosen TEXT, status TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reschedules_chat ON reschedules(chat, id);
 CREATE TABLE IF NOT EXISTS links (
   code TEXT PRIMARY KEY, booking_id TEXT NOT NULL, lang TEXT NOT NULL, created_at TEXT NOT NULL,
   clicks INTEGER DEFAULT 0, last_click_at TEXT, last_target TEXT
@@ -260,6 +268,14 @@ CREATE TABLE IF NOT EXISTS links (
     leadDue: db.prepare("SELECT * FROM lead_reports WHERE status='pending' AND next_at<=? ORDER BY id LIMIT 50"),
     leadStuck: db.prepare("SELECT * FROM lead_reports WHERE status='sending' AND updated_at<?"),
     leadCounts: db.prepare('SELECT channel, source, status, COUNT(*) n FROM lead_reports WHERE created_at>=? GROUP BY channel, source, status'),
+    rsAdd: db.prepare('INSERT INTO reschedules (chat,booking_id,old_start,lang,offers,status,created_at,updated_at) VALUES (@chat,@booking_id,@old_start,@lang,@offers,@status,@now,@now)'),
+    rsGet: db.prepare('SELECT * FROM reschedules WHERE id=?'),
+    rsLast: db.prepare('SELECT * FROM reschedules WHERE chat=? ORDER BY id DESC LIMIT 1'),
+    rsSet: db.prepare('UPDATE reschedules SET status=?, error=?, updated_at=? WHERE id=?'),
+    rsUpdate: db.prepare('UPDATE reschedules SET booking_id=@booking_id, old_start=@old_start, lang=@lang, offers=@offers, status=@status, updated_at=@now WHERE id=@id'),
+    rsChoose: db.prepare("UPDATE reschedules SET chosen=?, status='requested', updated_at=? WHERE id=? AND status='offered'"),
+    rsClaim: db.prepare("UPDATE reschedules SET status=?, updated_at=? WHERE id=? AND status='requested'"),
+    rsRecent: db.prepare('SELECT * FROM reschedules ORDER BY id DESC LIMIT ?'),
     linkAdd: db.prepare('INSERT OR IGNORE INTO links (code,booking_id,lang,created_at) VALUES (?,?,?,?)'),
     linkGet: db.prepare('SELECT * FROM links WHERE code=?'),
     linkClick: db.prepare('UPDATE links SET clicks=clicks+1, last_click_at=?, last_target=? WHERE code=?'),
