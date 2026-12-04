@@ -31,6 +31,12 @@ function createWix({ apiKey, siteId, base }, fetchImpl = (...a) => fetch(...a)) 
       attendance: x.attendance?.status || x.attendanceInfo?.attendanceStatus || x.attendanceInfo?.status || null,
       service: b.bookedEntity?.title || '',
       serviceId: b.bookedEntity?.slot?.serviceId || '',
+      // 0.9.0 (перенос со слотами): конец, ревизия (нужна Reschedule Booking), допуслуги (длительность 30/45 мин), email
+      endDate: b.endDate || b.bookedEntity?.slot?.endDate || null,
+      revision: b.revision || null,
+      addOnIds: (b.bookedAddOns || []).map((a) => a.id).filter(Boolean),
+      email: cd.email || '',
+      totalParticipants: b.totalParticipants || null,
     };
   }
 
@@ -93,7 +99,40 @@ function createWix({ apiKey, siteId, base }, fetchImpl = (...a) => fetch(...a)) 
     return slug;
   }
 
-  return { getBooking, bookingsBetween, getContact, getAnonymousToken, getServiceSlug };
+  /**
+   * Свободные слоты той же услуги (Time Slots V2 «List Availability Time Slots», только чтение).
+   * docs: POST /_api/service-availability/v2/time-slots. Проверено на живом сайте 4.12.2026: ответ timeSlots[] с
+   * localStartDate/localEndDate (местное время timeZone), scheduleId, location {id, locationType: BUSINESS}; без
+   * customerChoices слот = базовая длительность услуги (Full Body — 15 мин), с customerChoices.addOnIds — с допуслугой
+   * (+30 мин → слоты по 45 мин). → [{ localStart, localEnd, serviceId, scheduleId, location }]
+   */
+  async function listFreeSlots({ serviceId, fromLocal, toLocal, timeZone, addOnIds = [], limit = 200 }) {
+    if (!serviceId) throw new Error('нет serviceId');
+    const body = { serviceId, fromLocalDate: fromLocal, toLocalDate: toLocal, timeZone, bookable: true, cursorPaging: { limit } };
+    if (addOnIds && addOnIds.length) body.customerChoices = { addOnIds };
+    const j = await call('/_api/service-availability/v2/time-slots', body);
+    return (j.timeSlots || []).filter((t) => t.bookable !== false && t.localStartDate && t.localEndDate).map((t) => ({
+      localStart: t.localStartDate, localEnd: t.localEndDate, serviceId: t.serviceId || serviceId, scheduleId: t.scheduleId || null,
+      location: t.location ? { id: t.location.id || null, locationType: t.location.locationType || null } : null,
+    }));
+  }
+
+  /**
+   * Перенос брони (Bookings Writer V2 «Reschedule Booking», право Manage Bookings). ВЫЗЫВАЕТСЯ ТОЛЬКО после кнопки Влада.
+   * docs: POST /_api/bookings-service/v2/bookings/{bookingId}/reschedule, тело { slot, revision, participantNotification, flowControlSettings }.
+   * ignoreReschedulePolicy — Влад сам подтвердил перенос < 24 ч (политика услуги не пускает перенос позже чем за 1440 мин).
+   * Живьём не вызывался (запрет на изменение записей Wix в этой задаче). → нормализованная бронь из ответа
+   */
+  async function rescheduleBooking({ bookingId, revision, slot, totalParticipants, notify = true }) {
+    const body = { bookingId, revision: String(revision), slot, participantNotification: { notifyParticipants: Boolean(notify) },
+      flowControlSettings: { ignoreReschedulePolicy: true } };
+    if (totalParticipants) body.totalParticipants = totalParticipants;
+    const j = await call(`/_api/bookings-service/v2/bookings/${encodeURIComponent(bookingId)}/reschedule`, body);
+    if (!j.booking) throw new Error('Wix: в ответе нет booking');
+    return normBooking(j.booking);
+  }
+
+  return { getBooking, bookingsBetween, getContact, getAnonymousToken, getServiceSlug, listFreeSlots, rescheduleBooking };
 }
 
 module.exports = { createWix };
