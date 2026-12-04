@@ -29,6 +29,7 @@ ${rows(sends, [(r) => tz(r.created_at, cfg.TIMEZONE), (r) => esc(r.kind), (r) =>
 ${rows(stats.stoplist, [(r) => esc(r.phone), (r) => 'стоп: ' + esc(r.reason), (r) => tz(r.at, cfg.TIMEZONE)])}
 ${rows(stats.bad, [(r) => esc(r.phone), (r) => 'не в WhatsApp ' + esc(r.code), (r) => tz(r.at, cfg.TIMEZONE)])}</table>
 <p><form method="post" action="/admin/unstop?k=${esc(encodeURIComponent(key))}"><input name="phone" placeholder="номер целиком"> <button>Снять стоп / пометку</button></form></p>
+<p><form method="post" action="/admin/mc-reset?k=${esc(encodeURIComponent(key))}"><input name="mc" placeholder="ManyChat contact id"> <button>Reset ManyChat test contact</button></form></p>
 <h2>Входящие (inbox)</h2><table><tr><th>когда</th><th>номер</th><th>текст</th><th>статус</th><th>заметка</th></tr>
 ${rows(inbox, [(r) => tz(r.at, cfg.TIMEZONE), (r) => esc(String(r.phone).startsWith('mc:') ? r.phone : mask(r.phone)), (r) => esc(String(r.text || '').slice(0, 140)), (r) => esc(r.status), (r) => esc(r.note || '')])}</table>
 <h2>Журнал (200)</h2><table><tr><th>когда</th><th></th><th>вид</th><th>ref</th><th>номер</th><th>что</th></tr>

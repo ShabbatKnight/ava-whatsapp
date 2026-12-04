@@ -803,6 +803,22 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   }
 
   // ---------- админка ----------
+  // сброс тестового контакта ManyChat (админка, вручную): гость Spot, пометка «приветствие подавлено», отправленное приветствие B1,
+  // задания воронок. Коины и Wix не трогаем. Только для тестовых аккаунтов — после сброса контакт снова получит приветствие/воронку.
+  function resetMcContact(raw) {
+    const id = String(raw || '').trim().replace(/^mc:/, '');
+    if (!/^\d{3,30}$/.test(id)) return { ok: false, error: 'bad id' };
+    const key = `mc:${id}`;
+    const tx = store.db.transaction(() => ({
+      spot: store.db.prepare('DELETE FROM mc_spot WHERE mc=?').run(id).changes,
+      jobs: store.db.prepare('DELETE FROM mc_jobs WHERE mc=?').run(id).changes,
+      suppressed: store.db.prepare('DELETE FROM kv WHERE k=?').run(`mcwelcome_suppressed:${key}`).changes,
+      welcome: store.db.prepare("DELETE FROM messages WHERE phone=? AND source='mc_welcome'").run(key).changes,
+    }));
+    const r = tx();
+    log('info', `ManyChat: тестовый контакт сброшен вручную (${JSON.stringify(r)})`, { phone: key });
+    return { ok: true, id, ...r };
+  }
   function unstop(raw) { const p = toE164(raw); if (!p) return false; q.stopDel.run(p); q.badDel.run(p); log('info', 'снят стоп-лист / пометка вручную', { phone: p }); return true; }
 
   function stats() {
@@ -821,7 +837,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
 
   return { enqueue, processDue, planReminder, handleWixReminder, planConfirm, handleWixConfirm, resolveReschedule, reconcile, reconcileDue, handleEvents, handleInbox,
     ai, handleAiBatch, processAiDue, handleMcInbound, handleMcFollow, handleMcStory, handleSpotScan, handleSpotClick, handleSpotRegistered, processSpotDue, processLeadDue: () => lead.processDue(), leadCounts: () => lead.counts(), spotCounts: () => spot.counts(), spotInspect: () => spot.inspect, mcMeta, chatInfo, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
-    sendText, windowOpen, humanActive, unstop, stats, log, isStop,
+    sendText, windowOpen, humanActive, unstop, resetMcContact, stats, log, isStop,
     learnFromEdit, activeRules, revokeRule, listRules, ruleLink, rulesLink, checkRuleLink, checkRulesLink };
 }
 
