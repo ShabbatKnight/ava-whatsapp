@@ -1,6 +1,6 @@
 {
   "name": "ava-whatsapp",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "private": true,
   "description": "AVA — WhatsApp для клиентов: подтверждение брони, напоминание за 24 ч, сертификат покупателю (Telnyx, coexistence)",
   "main": "server/index.js",

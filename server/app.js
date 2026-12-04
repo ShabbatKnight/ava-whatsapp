@@ -317,6 +317,12 @@ function createApp({ cfg, service, store, provider }) {
     service.unstop(req.body.phone);
     res.redirect(303, `/admin?k=${encodeURIComponent(req.query.k)}`);
   });
+  // сброс тестового контакта ManyChat (поле в админке): mc id из ManyChat → снова «новый» для Spot и приветствия
+  app.post('/admin/mc-reset', express.urlencoded({ extended: false }), (req, res) => {
+    if (!adminOk(req)) return res.status(401).end();
+    const r = service.resetMcContact((req.body || {}).mc);
+    res.status(r.ok ? 200 : 400).set('Cache-Control', 'no-store').type('text/plain').send(JSON.stringify(r));
+  });
   // проверка ИИ на наборе переписок настоящей моделью (клиентам ничего не уходит); ~26 запросов к модели
   let evalBusy = false;
   app.get('/admin/eval', async (req, res) => {

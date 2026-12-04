@@ -148,7 +148,7 @@ test('lead: не блокирует ответ — Spot висит, вход о�
   assert.equal(res.status, 200);
   const h = await (await fetch(`${base}/health`)).json();
   srv.close();
-  assert.equal(h.version, '0.8.2'); assert.equal(h.leadReport.mode, 'on'); assert.equal(h.leadReport.configured, true);
+  assert.equal(h.version, require('../package.json').version); assert.equal(h.leadReport.mode, 'on'); assert.equal(h.leadReport.configured, true);
   assert.equal(h.leadReport.last30d.ig.sending, 2);
   // зависшая отправка (рестарт) через 10 мин возвращается в очередь
   s.now.set('2026-12-06T09:11:00Z'); s.L.replies.length = 0;

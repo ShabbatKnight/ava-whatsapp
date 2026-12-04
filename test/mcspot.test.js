@@ -493,7 +493,7 @@ test('маршруты: ключи, 400 на неверный mc, /health mcSpot
   const j = await ok.json();
   assert.equal(j.ok, true); assert.equal(j.A3.status, 'scheduled'); assert.equal(j.deadline, '2026-12-07T09:00:00.000Z');
   const h = await (await fetch(`${base}/health`)).json();
-  assert.equal(h.version, '0.8.2'); assert.equal(h.mcSpot.mode, 'on'); assert.equal(h.mcSpot.introUrl, true);
+  assert.equal(h.version, require('../package.json').version); assert.equal(h.mcSpot.mode, 'on'); assert.equal(h.mcSpot.introUrl, true);
   assert.equal(h.mcSpot.last30d.scans, 1); assert.equal(h.mcSpot.last30d.registered, 1); assert.equal(h.mcSpot.last30d.jobs.A1i.cancelled, 1, 'зарегистрирован — A1i отменён'); assert.equal(h.mcSpot.introFor, 'unregistered');
   srv.close();
 });
@@ -1440,4 +1440,18 @@ test('0.8.3 HTTP: /mc/spot/scan и /mc/spot/click принимают { id, chann
   srv.close();
   assert.equal(s.store.q.spotGet.get('201').channel, 'fb'); assert.equal(s.store.q.spotGet.get('202').channel, 'tt'); assert.equal(s.store.q.spotGet.get('203').channel, 'ig');
   assert.ok(s.store.q.spotGet.get('202').click_at);
+});
+
+test('resetMcContact (админка): тестовый контакт снова получает приветствие после скана Spot', () => {
+  const s = setup({ MC_SPOT: 'off' }, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m());
+  assert.deepEqual(s.service.handleMcFollow(m()), { welcome: '', skip: true }, 'гость Spot — подавлено');
+  const r = s.service.resetMcContact(`mc:${ID}`);
+  assert.equal(r.ok, true); assert.equal(r.spot, 1); assert.equal(r.suppressed, 1);
+  assert.equal(s.store.q.spotGet.get(ID), undefined);
+  const f = s.service.handleMcFollow(m());
+  assert.equal(f.skip, false); assert.ok(f.welcome.length > 0, 'после сброса — приветствие');
+  assert.equal(s.service.handleMcFollow(m()).skip, true, 'повторно — снова пропуск');
+  assert.equal(s.service.resetMcContact(ID).welcome, 1, 'сброс убирает и отправленное приветствие');
+  assert.equal(s.service.resetMcContact('abc').ok, false);
 });
