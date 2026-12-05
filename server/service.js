@@ -7,7 +7,8 @@ const { isNotOnWhatsApp } = require('./providers');
 const crypto2 = require('crypto');
 const { guard } = require('./ai');
 const { isMcKey, mcId, mcRules, CHANNEL_LABEL } = require('./manychat');
-const { createMcCoins } = require('./mcCoins');
+const { createMcCoins, WELCOME } = require('./mcCoins');
+const { batchLangSwitch, ACK: LANG_ACK, LANG_NAME_RU } = require('./langSwitch');
 const { createLeadReporter } = require('./leadReport');
 const { createMcSpot, createSpotApi } = require('./mcSpot');
 const { checkRule, similar, changed, activeRuleTexts } = require('./learn');
@@ -579,10 +580,15 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   }
 
   // «Данные из системы» для модели: время сейчас, запись клиента и ссылка переноса (если перенос онлайн ещё возможен)
+  // язык, о котором клиент попросил (langSwitch); WhatsApp и ManyChat
+  const langPref = (key) => { const v = (q.kvGet.get(`langpref:${key}`) || {}).v; return ['ru', 'en', 'he'].includes(v) ? v : null; };
+  const lastOut = (key) => q.msgHistory.all(key, iso(now() - 7 * 24 * 3600e3), 30).find((m) => m.dir === 'out') || null;
+
   async function buildContext(phone) {
     if (isMcKey(phone)) return buildMcContext(phone);
     const tz = cfg.TIMEZONE;
     const lines = [`Сейчас: ${T.dayDate(iso(), 'ru', tz)} ${T.timeHM(iso(), tz)} (Израиль).`];
+    if (langPref(phone)) lines.push(`Клиент попросил писать на языке: ${LANG_NAME_RU[langPref(phone)]} — отвечай только на нём, даже если пишет коротко.`);
     let name = '';
     try {
       const list = await upcomingFor(phone);
@@ -612,6 +618,12 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     const label = m.channel === 'facebook' ? 'Facebook Messenger' : m.channel === 'tiktok' ? 'TikTok Direct Messages' : 'Instagram Direct';
     const who = [m.firstName && `имя ${m.firstName}${m.lastName ? ` ${m.lastName}` : ''}`, m.igUsername && `Instagram @${m.igUsername}`, m.language && `язык профиля ${m.language} (только подсказка — отвечай на языке сообщений клиента)`].filter(Boolean).join(', ');
     const lines = [`Сейчас: ${T.dayDate(iso(), 'ru', tz)} ${T.timeHM(iso(), tz)} (Израиль).`, mcRules(label, who)];
+    const pref = langPref(key);
+    if (pref) lines.push(`Клиент попросил писать на языке: ${LANG_NAME_RU[pref]} — отвечай только на нём, даже если пишет коротко.`);
+    // клиент отвечает на приветствие B1: ссылка регистрации с IG25 на всех языках (чтобы повторить предложение на его языке)
+    if (lastOut(key) && lastOut(key).source === 'mc_welcome') {
+      lines.push(`Последнее сообщение студии — приветствие новому подписчику (25 AVA Coins за регистрацию по ссылке). Если клиент ответил на другом языке или без вопроса — повтори это предложение на его языке со ссылкой: RU ${coins.followLink('ru')} · EN ${coins.followLink('en')} · HE ${coins.followLink('he')}.`);
+    }
     return { text: lines.join('\n'), name: m.firstName || (m.igUsername ? `@${m.igUsername}` : '') };
   }
   // как показать чат Владу (Telegram, страница черновика)
@@ -650,6 +662,9 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     if (mode === 'off') { mark('human', null, 'ИИ выключен'); return 'off'; }
     if (humanActive(phone)) { mark('human', null, mc ? `Влад ведёт диалог (ответ/передача за последние ${cfg.HUMAN_SILENCE_HOURS} ч)` : `Влад отвечал из приложения за последние ${cfg.HUMAN_SILENCE_HOURS} ч`); return 'human'; }
 
+    // просьба сменить язык запоминается до сборки контекста (контекст сообщает модели язык чата)
+    const ls = batchLangSwitch(texts);
+    if (ls.lang) { q.kvSet.run(`langpref:${phone}`, ls.lang); log('info', `язык чата → ${ls.lang} (просьба клиента)`, { phone }); }
     const { text: context, name } = await buildContext(phone);
     const ci = chatInfo(phone);
     const base = { phone: ci.display, name, texts, channel: ci.label, chatUrl: ci.chatUrl };
@@ -661,6 +676,14 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       mark('handoff', null, 'вложение без текста');
       if (mc) await mcHandedOff(phone);
       return 'handoff';
+    }
+    // 0.9.1: просьба перейти на другой язык — запоминаем язык; ответ на приветствие B1 — повторяем его на этом языке (без модели)
+    if (ls.lang) {
+      const lo = lastOut(phone);
+      if (ls.only && mc && lo && lo.source === 'mc_welcome') {
+        const reply = `${LANG_ACK[ls.lang]} ${WELCOME[ls.lang](coins.followLink(ls.lang)).replace(/^(Привет|Hi|היי)! /, '')}`;
+        return applyDecision(phone, { action: 'reply', reply, lang: ls.lang, urgency: 'normal', reason: '', rs: true, why: 'lang' }, { ids, texts, base, mode, mark, mc });
+      }
     }
     // 0.9.0: просьба о переносе — реальные слоты из Wix (RESCHEDULE_SLOTS). null — не про перенос (или dry) → обычный ИИ
     if (resched.mode() !== 'off') {
@@ -710,12 +733,13 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     // reply
     if (mode === 'draft' || problem) {
       const id = q.draftAdd.run(phone, iso(), 'draft', JSON.stringify(ids), JSON.stringify(texts), d.reply, JSON.stringify(d), 'pending').lastInsertRowid;
-      await notify('draft', { ...base, reply: d.reply, link: draftLink(id), note: problem ? `held back: ${problem}` : (d.rs ? 'reschedule flow (real Wix slots)' : null) });
-      mark('drafted', d.reply, problem ? `проверка: ${problem}` : (d.rs ? 'перенос: черновик Владу' : 'черновик Владу'));
+      await notify('draft', { ...base, reply: d.reply, link: draftLink(id), note: problem ? `held back: ${problem}` : (d.why === 'lang' ? 'client asked to switch language — welcome repeated' : d.rs ? 'reschedule flow (real Wix slots)' : null) });
+      mark('drafted', d.reply, problem ? `проверка: ${problem}` : (d.why === 'lang' ? 'смена языка: черновик Владу' : d.rs ? 'перенос: черновик Владу' : 'черновик Владу'));
       return 'drafted';
     }
-    await sendTo(phone, d.reply, d.rs ? 'перенос' : 'ИИ-ответ', d.rs ? 'rs' : 'ai');
-    mark('answered', d.reply, d.rs ? 'перенос' : null);
+    const tag = d.why === 'lang' ? 'смена языка' : d.rs ? 'перенос' : null;
+    await sendTo(phone, d.reply, tag || 'ИИ-ответ', d.why === 'lang' ? 'lang' : d.rs ? 'rs' : 'ai');
+    mark('answered', d.reply, tag);
     return 'answered';
   }
 
