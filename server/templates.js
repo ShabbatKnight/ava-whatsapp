@@ -6,7 +6,7 @@ const TEXTS = {
   ava_session_reminder: {
     he: 'היי {{1}}, מחכים לכם מחר, {{2}} בשעה {{3}}, בסטודיו AVA לצילום עצמי 📸\nמתחם התחנה, מאחורי חנות Soho. הצוות יקבל אתכם ויסביר הכל.\nמאחרים? כתבו לנו כאן.',
     en: "Hi {{1}}, we're looking forward to seeing you tomorrow, {{2}} at {{3}}, at AVA self-photo studio 📸\nHaTachana compound, behind the Soho store. Our team will meet you and show you everything.\nRunning late? Just reply here.",
-    ru: 'Здравствуйте, {{1}}! Ждём вас завтра, {{2}} в {{3}}, в студии самостоятельной фотосъёмки AVA 📸\nМитхам ха-Тахана, за магазином Soho. Администратор встретит и всё покажет.\nЗадерживаетесь? Напишите нам сюда.',
+    ru: 'Здравствуйте, {{1}}! Ждём вас завтра, {{2}} в {{3}}, в студии селф-портрета AVA 📸\nМитхам ха-Тахана, за магазином Soho. Администратор встретит и всё покажет.\nЗадерживаетесь? Напишите нам сюда.',
   },
   // Подтверждение брони (решение Влада 28.11, тексты утверждены 30.11): ВСЕГДА этот шаблон — строка о переносе + кнопка,
   // сколько бы ни оставалось до сессии (30.11 12:50). После порога 24 ч страница /b/ сама скажет «онлайн-перенос недоступен».
@@ -14,7 +14,7 @@ const TEXTS = {
   ava_booking_confirmed: {
     he: 'היי {{1}}, ההזמנה שלכם אושרה! מחכים לכם {{2}} בשעה {{3}} בסטודיו AVA לצילום עצמי 📸\nמתחם התחנה, מאחורי חנות Soho.\nאפשר להעביר את הסשן למועד אחר ללא עלות עד 24 שעות לפני תחילתו — בכפתור למטה.',
     en: 'Hi {{1}}, your booking is confirmed! We look forward to seeing you on {{2}} at {{3}} at AVA self-photo studio 📸\nHaTachana compound, behind the Soho store.\nYou can move your session to another time free of charge up to 24 hours before it starts — just use the button below.',
-    ru: 'Здравствуйте, {{1}}! Ваша запись подтверждена. Ждём вас {{2}} в {{3}} в студии самостоятельной фотосъёмки AVA 📸\nМитхам ха-Тахана, за магазином Soho.\nПеренести съёмку на другое время можно бесплатно не позднее чем за 24 часа до начала — кнопкой ниже.',
+    ru: 'Здравствуйте, {{1}}! Ваша запись подтверждена. Ждём вас {{2}} в {{3}} в студии селф-портрета AVA 📸\nМитхам ха-Тахана, за магазином Soho.\nПеренести съёмку на другое время можно бесплатно не позднее чем за 24 часа до начала — кнопкой ниже.',
   },
   // ЧЕРНОВИК 28.11.2026 — нужен «да» Влада на тексты до подачи в Meta
   ava_gift_card: {
@@ -25,9 +25,9 @@ const TEXTS = {
 };
 
 const FOOTERS = {
-  ava_session_reminder: { he: 'AVA · צילום עצמי', en: 'AVA · self-photo studio', ru: 'AVA · студия селф-фото' },
-  ava_gift_card: { he: 'AVA · צילום עצמי', en: 'AVA · self-photo studio', ru: 'AVA · студия селф-фото' },
-  ava_booking_confirmed: { he: 'AVA · צילום עצמי', en: 'AVA · self-photo studio', ru: 'AVA · студия селф-фото' },
+  ava_session_reminder: { he: 'AVA · צילום עצמי', en: 'AVA · self-photo studio', ru: 'AVA · студия селф-портрета' },
+  ava_gift_card: { he: 'AVA · צילום עצמי', en: 'AVA · self-photo studio', ru: 'AVA · студия селф-портрета' },
+  ava_booking_confirmed: { he: 'AVA · צילום עצמי', en: 'AVA · self-photo studio', ru: 'AVA · студия селф-портрета' },
 };
 
 const BUTTONS = {
