@@ -5,6 +5,7 @@ const { KINDS } = require('./templates');
 const { renderAdmin } = require('./admin');
 const { runEval, renderEval } = require('./eval');
 const { parseInbound } = require('./manychat');
+const { renderFunnel } = require('./funnel');
 
 function safeEq(a, b) {
   const A = Buffer.from(String(a || '')), B = Buffer.from(String(b || ''));
@@ -120,7 +121,8 @@ function createApp({ cfg, service, store, provider }) {
 
   app.get('/health', (req, res) => res.json({ ok: true, version: cfg.VERSION, mode: cfg.MODE, kinds: cfg.KINDS, provider: provider.name, providerConfigured: provider.configured(), mc: cfg.MC ? cfg.MC.AI : 'off',
     mcCoins: cfg.MC && cfg.MC.coins ? cfg.MC.coins.mode : 'off', learn: cfg.LEARN ? 'on' : 'off', learnedRules: store.q.rulesActive.all().length,
-    mcSpot: service.spotCounts ? service.spotCounts() : { mode: 'off' }, leadReport: service.leadCounts ? service.leadCounts() : { mode: 'off' }, rescheduleSlots: cfg.RESCHEDULE ? cfg.RESCHEDULE.mode : 'off' }));
+    mcSpot: service.spotCounts ? service.spotCounts() : { mode: 'off' },
+    funnel: cfg.FUNNEL ? { redirect: cfg.FUNNEL.redirect ? 'on' : 'off', weekly: cfg.FUNNEL.weekly ? 'on' : 'off' } : { redirect: 'off', weekly: 'off' }, leadReport: service.leadCounts ? service.leadCounts() : { mode: 'off' }, rescheduleSlots: cfg.RESCHEDULE ? cfg.RESCHEDULE.mode : 'off' }));
 
   // ---------- вебхук провайдера: сырое тело нужно для подписи ----------
   app.post('/wa/webhook', express.raw({ type: '*/*', limit: '1mb' }), (req, res) => {
@@ -261,6 +263,19 @@ function createApp({ cfg, service, store, provider }) {
   });
 
 
+  // ---------- 0.10.0: трекинг ссылки в приветствии / смене языка (FUNNEL_REDIRECT=on) ----------
+  // /go/<token> → 302 на ту же ссылку регистрации (promo, utm — как в тексте без трекинга). Клик пишется до редиректа.
+  // Неизвестный токен — на обычную страницу регистрации с IG25 (клиент не должен упереться в ошибку).
+  const goHandler = (req, res) => {
+    res.set('Cache-Control', 'no-store').set('Referrer-Policy', 'no-referrer').set('X-Robots-Tag', 'noindex');
+    let r = null;
+    try { r = service.funnelClick(req.params.token, { ua: req.get('user-agent') || '', ip: req.ip || '', method: req.method }); } catch (e) { service.log('error', `воронка /go: ${e.message}`); }
+    const fallback = `${cfg.SITE_URL}/he${(cfg.MC && cfg.MC.coins && cfg.MC.coins.signupPath) || '/account/my-account'}?promo=${encodeURIComponent((cfg.MC && cfg.MC.coins && cfg.MC.coins.followPromo) || 'IG25')}&utm_source=instagram&utm_medium=instagram&utm_campaign=follow-b1`;
+    res.redirect(302, (r && r.target) || fallback);
+  };
+  app.get('/go/:token', goHandler);
+  app.head('/go/:token', goHandler);
+
   // ---------- перенос < 24 ч: Влад подтверждает (0.9.0) ----------
   app.get('/rs/:id', (req, res) => {
     res.set('Cache-Control', 'no-store').set('Referrer-Policy', 'no-referrer');
@@ -343,6 +358,20 @@ function createApp({ cfg, service, store, provider }) {
       stats: service.stats(), events: store.q.events.all(200), sends: store.q.recentSends.all(200),
       inbox: store.q.inboxRecent.all(50), key: req.query.k, cfg,
     }));
+  });
+  // 0.10.0: воронки ManyChat по скриптам и версиям (Wix — только чтение, кэш FUNNEL_WIX_CACHE_MIN)
+  app.get('/admin/funnel', async (req, res) => {
+    if (!adminOk(req)) return res.status(401).send('admin key required: /admin/funnel?k=…');
+    const days = Math.min(365, Math.max(1, Number(req.query.days) || 7));
+    try {
+      const rep = await service.funnelReport({ days });
+      res.set('Cache-Control', 'no-store').send(renderFunnel(rep, { key: req.query.k || '', days }));
+    } catch (e) { service.log('error', `воронка: отчёт: ${e.message}`); res.status(500).send('report failed'); }
+  });
+  app.get('/admin/funnel.json', async (req, res) => {
+    if (!adminOk(req)) return res.status(401).end();
+    const days = Math.min(365, Math.max(1, Number(req.query.days) || 7));
+    try { res.set('Cache-Control', 'no-store').json(await service.funnelReport({ days })); } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
   });
   app.get('/admin/stats.json', (req, res) => (adminOk(req) ? res.json(service.stats()) : res.status(401).end()));
   app.post('/admin/unstop', (req, res) => {

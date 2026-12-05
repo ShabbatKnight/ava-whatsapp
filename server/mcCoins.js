@@ -58,12 +58,18 @@ const T = {
   },
 };
 
+// 0.10.0: версии текстов для A/B (server/funnel.js, FUNNEL_VARIANTS). v1 — текущие тексты дословно.
+// Новая версия: добавить ключ (v2…) с теми же языками и сигнатурами, затем дать ей вес в FUNNEL_VARIANTS.
+const WELCOME_VERSIONS = { v1: WELCOME };
+const STORY_VERSIONS = { v1: { thanks: T.storyThanks, awarded: T.storyAwarded, ask: T.storyAsk } };
+const storyTexts = (ver) => STORY_VERSIONS[ver] || STORY_VERSIONS.v1;
+
 const DAY = 24 * 3600e3;
 const DESCR = { story: 'Instagram story mention' };
 const LANG_BY_PROFILE = { he: 'he', iw: 'he', ru: 'ru', en: 'en' };
 
 // spotStory(mcId) → { ok, awarded, amount, lang, name, reason } (ava-spot-server) или бросает ошибку; isSpotGuest(key) → bool
-function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spotStory = null, isSpotGuest = () => false }) {
+function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spotStory = null, isSpotGuest = () => false, funnel = null }) {
   const C = cfg.MC.coins;
   const iso = (t = now()) => new Date(t).toISOString();
   const on = () => C.mode === 'on';
@@ -90,11 +96,13 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
 
   // ---------- приветствие нового подписчика (B1) ----------
   // Язык — только по буквам имени и ника (решение Влада): иврит → he, кириллица → ru, иначе иврит + строка на английском.
-  function welcome(meta) {
+  // version — версия текста (funnel), link — ссылка вместо followLink (трекинг /go/<token> при FUNNEL_REDIRECT=on)
+  function welcome(meta, { version = 'v1', link = null } = {}) {
     const lang = scriptLang(`${meta.firstName || ''} ${meta.lastName || ''} ${meta.igUsername || ''}`);
     const l = lang || 'he';
-    const base = WELCOME[l](followLink(l));
-    return { lang: l, detected: Boolean(lang), text: lang ? base : `${base}\n\n${WELCOME_OTHER_LINE}` };
+    const W = WELCOME_VERSIONS[version] || WELCOME;
+    const base = W[l](link || followLink(l));
+    return { lang: l, detected: Boolean(lang), version: WELCOME_VERSIONS[version] ? version : 'v1', text: lang ? base : `${base}\n\n${WELCOME_OTHER_LINE}` };
   }
 
   function onFollow(key, meta) {
@@ -102,7 +110,15 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
     const done = q.coinsFollowByKey.get(key);
     const greeted = Boolean(q.msgHasSource.get(key, 'mc_welcome')) || Boolean((q.kvGet.get(`mcwelcome_suppressed:${key}`) || {}).v);
     if (done || greeted) { log('info', `ManyChat follow: ${done ? 'бонус за подписку уже был' : 'приветствие уже отправлялось'} — не шлём`, { phone: key }); return { welcome: '', skip: true }; }
-    const w = welcome(meta);
+    // 0.10.0: версия текста и учёт в воронке; сбой учёта приветствие не ломает (текст как в 0.9.1)
+    let w = welcome(meta);
+    if (funnel) {
+      try {
+        const version = funnel.pickVersion('welcome', key);
+        const rec = funnel.record({ script: 'welcome', key, version, lang: w.lang, target: followLink(w.lang) });
+        w = welcome(meta, { version, link: rec.link });
+      } catch (e) { log('error', `воронка (welcome): ${e.message}`, { phone: key }); }
+    }
     q.msgAdd.run(key, iso(), 'out', 'mc_welcome', w.text);
     log('info', `ManyChat follow: приветствие B1 (${C.followPromo}) ${w.detected ? w.lang : 'he+en (язык не определён)'}`, { phone: key });
     return { welcome: w.text, lang: w.lang, skip: false };
@@ -153,10 +169,11 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
     try { await sendMc(key, text, why, 'coins'); } catch (e) { log('warn', `ManyChat: ответ о бонусе не ушёл: ${e.message}`, { phone: key }); }
   }
 
-  async function awardStory(key, meta, email, lang, pendingAt = null) {
+  async function awardStory(key, meta, email, lang, pendingAt = null, ver = 'v1') {
+    const S = storyTexts(ver);
     if (!on()) {
       await tg(`⏸ <b>${DESCR.story} NOT awarded</b> (MC_COINS=off)\n${who(meta, key)}\nEmail: <code>${esc(email)}</code>\nAward manually in Wix Loyalty if needed.`);
-      return reply(key, T.storyThanks[lang](), 'story thanks');
+      return reply(key, S.thanks[lang](), 'story thanks');
     }
     const idem = guidFrom(`${mcId(key)}story${String(pendingAt || iso()).slice(0, 10)}`);
     const rowId = reserve(key, email, C.storyAmount, idem);
@@ -165,21 +182,21 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
       const res = await award(key, meta, email, { amount: C.storyAmount, rowId, idem });
       if (res.already) {
         log('info', `ManyChat story: в Wix уже есть бонус за сторис за ${C.storyDays} дней (${String(res.already.createdDate || '').slice(0, 10)}) — не начисляем`, { phone: key });
-        return reply(key, T.storyThanks[lang](), 'story thanks (already in Wix)');
+        return reply(key, S.thanks[lang](), 'story thanks (already in Wix)');
       }
       if (res.checkFailed) {
         log('error', `ManyChat story: историю Loyalty прочитать не удалось — не начислено: ${res.checkFailed.message}`, { phone: key });
         await tg(`⚠️ <b>${DESCR.story} NOT awarded</b> — could not read Wix Loyalty history. <b>Award manually after check</b>\n${who(meta, key)}\nEmail: <code>${esc(email)}</code>`);
-        return reply(key, pendingAt ? T.later[lang]() : T.storyThanks[lang](), 'story delayed (check failed)');
+        return reply(key, pendingAt ? T.later[lang]() : S.thanks[lang](), 'story delayed (check failed)');
       }
       log('info', `ManyChat story: начислено ${C.storyAmount}`, { phone: key });
       await tg(`🪙 <b>${DESCR.story}</b>: +${C.storyAmount} AVA Coins\n${who(meta, key)}\nEmail: <code>${esc(email)}</code> · Wix contact ${res.contact.created ? 'created' : 'found'}`);
-      return reply(key, T.storyAwarded[lang](C.storyAmount), 'story awarded');
+      return reply(key, S.awarded[lang](C.storyAmount), 'story awarded');
     } catch (e) {
       q.coinsSet.run('failed', String(e.message).slice(0, 300), null, null, iso(), rowId);
       log('error', `ManyChat story: Wix — ${e.message}`, { phone: key });
       await tg(`⚠️ <b>${DESCR.story} FAILED</b> (${C.storyAmount} coins) — award manually in Wix Loyalty\n${who(meta, key)}\nEmail: <code>${esc(email)}</code>\n${esc(String(e.message).slice(0, 200))}`);
-      return reply(key, pendingAt ? T.later[lang]() : T.storyThanks[lang](), 'story delayed');
+      return reply(key, pendingAt ? T.later[lang]() : S.thanks[lang](), 'story delayed');
     }
   }
 
@@ -188,6 +205,7 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
   function onInbound(key, text, meta) {
     const pending = getPending(key);
     if (!pending.story) return null;
+    const S = storyTexts(pending.ver);
     const email = extractEmail(text);
     if (!email) return null;
     const lang = textLang(text) || pending.lang || scriptLang(`${meta.firstName || ''} ${meta.lastName || ''}`) || LANG_BY_PROFILE[String(meta.language || '').toLowerCase().slice(0, 2)] || 'he';
@@ -205,15 +223,16 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
         q.coinsAdd.run(iso(), key, email, 'story', 0, 'refused', null);
         log('info', 'ManyChat бонус story: отказ — лимит', { phone: key });
         await tg(`⛔ <b>${DESCR.story} refused</b> — last story bonus ${esc(String(b.at).slice(0, 10))} (limit 1 per ${C.storyDays} days)\n${who(meta, key)}\nEmail: <code>${esc(email)}</code>`);
-        return reply(key, T.storyThanks[lang](), 'story thanks');
+        return reply(key, S.thanks[lang](), 'story thanks');
       }
-      return awardStory(key, meta, email, lang, pending.story);
+      return awardStory(key, meta, email, lang, pending.story, pending.ver);
     })();
     return { toAi: extra, done };
   }
 
   // ---------- отметка в сторис ----------
-  async function onStory(key, meta) {
+  async function onStory(key, meta, ver = 'v1') {
+    const S = storyTexts(ver);
     const nameLang = scriptLang(`${meta.firstName || ''} ${meta.lastName || ''}`) || LANG_BY_PROFILE[String(meta.language || '').toLowerCase().slice(0, 2)] || 'he';
     // гость Spot: коины начисляет Spot по почте гостя (раз в 30 дней на почту); почту не спрашиваем
     let spotNotFound = false;
@@ -223,7 +242,7 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
         const why = !on() ? 'MC_COINS=off' : 'MC_SPOT=dry';
         log('info', `ManyChat story (гость Spot): ${why} — Spot не вызываем`, { phone: key });
         await tg(`⏸ <b>Story coins NOT awarded</b> (Spot guest, ${why})\n${who(meta, key)}`);
-        return reply(key, T.storyThanks[nameLang](), 'story thanks (Spot guest, coins off)');
+        return reply(key, S.thanks[nameLang](), 'story thanks (Spot guest, coins off)');
       }
       // лимит 30 дней по аккаунту (в том числе прошлые начисления Spot) — до вызова Spot
       const b0 = storyBlocked(key, null);
@@ -231,7 +250,7 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
         q.coinsAdd.run(iso(), key, null, 'story', 0, 'refused', null);
         log('info', 'ManyChat story (гость Spot): лимит 30 дней по аккаунту — Spot не вызываем', { phone: key });
         await tg(`⛔ <b>${DESCR.story} refused (30 days)</b> — Spot guest, last bonus ${esc(String(b0.at).slice(0, 10))}\n${who(meta, key)}`);
-        return reply(key, T.storyThanks[nameLang](), 'story thanks (Spot guest, 30 days)');
+        return reply(key, S.thanks[nameLang](), 'story thanks (Spot guest, 30 days)');
       }
       let r = null; let err = null;
       if (!spotStory) err = new Error('Spot story API not configured');
@@ -254,7 +273,7 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
         await tg(timedOut
           ? `⚠️ <b>Spot story coins: timeout twice — award manually — CHECK Wix Loyalty first (Spot may have awarded)</b>\n${who(meta, key)}\n${esc(why.slice(0, 200))}`
           : `⚠️ <b>Spot story coins NOT awarded — award manually</b>\n${who(meta, key)}\n${esc(why.slice(0, 200))}`);
-        return reply(key, T.storyThanks[lang](), 'story thanks (Spot error)');
+        return reply(key, S.thanks[lang](), 'story thanks (Spot error)');
       }
       if (r.awarded) {
         const n = Number(r.amount) || C.storyAmount;
@@ -262,10 +281,10 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
         q.coinsAdd.run(iso(), key, null, 'story', n, 'ok', 'spot');
         log('info', `ManyChat story (гость Spot): Spot начислил ${n}`, { phone: key });
         await tg(`🪙 <b>${DESCR.story}</b> (Spot guest): +${n} AVA Coins — awarded by Spot\n${who(meta, key)}`);
-        return reply(key, T.storyAwarded[lang](n), 'story awarded (Spot)');
+        return reply(key, S.awarded[lang](n), 'story awarded (Spot)');
       }
       log('info', `ManyChat story (гость Spot): без начисления — ${r.reason || 'not awarded'}`, { phone: key });
-      return reply(key, T.storyThanks[lang](), 'story thanks (Spot: not awarded)');
+      return reply(key, S.thanks[lang](), 'story thanks (Spot: not awarded)');
     }
     }
 
@@ -275,23 +294,23 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
       log('info', 'ManyChat story: бонус за сторис уже был за последние дни — только спасибо', { phone: key });
       await tg(`⛔ <b>${DESCR.story} refused</b> — last bonus ${esc(String(blocked.at).slice(0, 10))} (limit 1 per ${C.storyDays} days)\n${who(meta, key)}`);
       q.coinsAdd.run(iso(), key, email, 'story', 0, 'refused', null);
-      return reply(key, T.storyThanks[nameLang](), 'story thanks');
+      return reply(key, S.thanks[nameLang](), 'story thanks');
     }
     // MC_COINS не on — «спасибо» без вопроса о почте и без обещания коинов
     if (!on()) {
       log('info', 'ManyChat story: MC_COINS=off — только спасибо', { phone: key });
       await tg(`⏸ <b>${DESCR.story} NOT awarded</b> (MC_COINS=off)\n${who(meta, key)}${email ? `\nEmail: <code>${esc(email)}</code>` : ''}\nAward manually in Wix Loyalty if needed.`);
-      return reply(key, T.storyThanks[nameLang](), 'story thanks (coins off)');
+      return reply(key, S.thanks[nameLang](), 'story thanks (coins off)');
     }
     if (!email) {
-      setPending(key, { story: iso(), lang: scriptLang(`${meta.firstName || ''} ${meta.lastName || ''}`) });
+      setPending(key, { story: iso(), lang: scriptLang(`${meta.firstName || ''} ${meta.lastName || ''}`), ver });
       log('info', 'ManyChat story: email неизвестен — спросили почту', { phone: key });
-      return reply(key, T.storyAsk[nameLang](C.storyAmount), 'story ask email');
+      return reply(key, S.ask[nameLang](C.storyAmount), 'story ask email');
     }
-    return awardStory(key, meta, email, nameLang);
+    return awardStory(key, meta, email, nameLang, null, ver);
   }
 
   return { welcome, onFollow, onInbound, onStory, extractEmail, textLang, signupLink, followLink, markWelcomeSuppressed };
 }
 
-module.exports = { createMcCoins, extractEmail, textLang, scriptLang, WELCOME, WELCOME_OTHER_LINE, T };
+module.exports = { createMcCoins, extractEmail, textLang, scriptLang, WELCOME, WELCOME_OTHER_LINE, T, WELCOME_VERSIONS, STORY_VERSIONS };

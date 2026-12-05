@@ -132,7 +132,57 @@ function createWix({ apiKey, siteId, base }, fetchImpl = (...a) => fetch(...a)) 
     return normBooking(j.booking);
   }
 
-  return { getBooking, bookingsBetween, getContact, getAnonymousToken, getServiceSlug, listFreeSlots, rescheduleBooking };
+  /**
+   * 0.10.0 (аналитика воронок, только чтение). Записи CMS PromoRedemptions с кодом (title) за период.
+   * docs: POST /wix-data/v2/items/query (право Read Data Items, SCOPE.DC-DATA.READ); даты — {"$date": iso}.
+   * Поля записи (база 04): title = код, status pending_signup → awarded, awardedDate, bonusCoins, contactId, email, _createdDate.
+   * → [{ id, code, status, email, contactId, createdDate, awardedDate, bonusCoins }]
+   */
+  async function promoRedemptions({ code, sinceIso, maxPages = 10 }) {
+    const filter = { $and: [{ title: { $eq: code } }, { _createdDate: { $gte: { $date: sinceIso } } }] };
+    const out = [];
+    for (let page = 0; page < maxPages; page++) {
+      const j = await call('/wix-data/v2/items/query', {
+        dataCollectionId: 'PromoRedemptions',
+        query: { filter, sort: [{ fieldName: '_createdDate', order: 'ASC' }], paging: { limit: 100, offset: page * 100 } },
+      });
+      const items = j.dataItems || [];
+      for (const it of items) {
+        const d = it.data || {};
+        const date = (v) => (v && typeof v === 'object' && v.$date ? v.$date : v || null);
+        out.push({ id: it.id || d._id, code: d.title || code, status: d.status || null, email: String(d.email || '').trim().toLowerCase() || null,
+          contactId: d.contactId || null, createdDate: date(d._createdDate), awardedDate: date(d.awardedDate), bonusCoins: d.bonusCoins ?? null });
+      }
+      if (items.length < 100) return out;
+    }
+    throw new Error(`Wix: больше ${maxPages * 100} записей PromoRedemptions — не дочитано`);
+  }
+
+  /**
+   * 0.10.0: оплаченные заказы eCommerce покупателя (записи Bookings с онлайн-оплатой, подарочные карты Wix — всё, что
+   * продаётся через eCom). docs: POST /ecom/v1/orders/search (право Read Orders, SCOPE.DC-STORES.READ-ORDERS);
+   * фильтр buyerInfo.email или buyerInfo.contactId. Оплаты терминала pay.anivea.com (Hyp) сюда НЕ попадают.
+   * → [{ id, number, date, total, currency, kind: booking|gift|other }]
+   */
+  const BOOKINGS_APP = '13d21c63-b5ec-5912-8397-c3a5ddb27a97';
+  async function paidOrders({ email, contactId, sinceIso }) {
+    const by = email ? { 'buyerInfo.email': email } : contactId ? { 'buyerInfo.contactId': contactId } : null;
+    if (!by) return [];
+    const j = await call('/ecom/v1/orders/search', { search: { filter: by, cursorPaging: { limit: 100 } } });
+    return (j.orders || [])
+      .filter((o) => o.paymentStatus === 'PAID')
+      .map((o) => {
+        const items = o.lineItems || [];
+        const isBooking = items.some((li) => (li.catalogReference || {}).appId === BOOKINGS_APP);
+        const isGift = items.some((li) => /gift|מתנה|שובר|подар/i.test(String((li.productName || {}).original || '')));
+        return { id: o.id, number: o.number || null, date: o.purchasedDate || o.createdDate || null,
+          total: Number((o.priceSummary && o.priceSummary.total && o.priceSummary.total.amount) || 0), currency: o.currency || 'ILS',
+          kind: isBooking ? 'booking' : isGift ? 'gift' : 'other' };
+      })
+      .filter((o) => !sinceIso || (o.date && o.date >= sinceIso));
+  }
+
+  return { getBooking, bookingsBetween, getContact, getAnonymousToken, getServiceSlug, listFreeSlots, rescheduleBooking, promoRedemptions, paidOrders };
 }
 
 module.exports = { createWix };

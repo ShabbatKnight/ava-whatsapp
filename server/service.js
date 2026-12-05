@@ -7,8 +7,9 @@ const { isNotOnWhatsApp } = require('./providers');
 const crypto2 = require('crypto');
 const { guard } = require('./ai');
 const { isMcKey, mcId, mcRules, CHANNEL_LABEL } = require('./manychat');
-const { createMcCoins, WELCOME } = require('./mcCoins');
-const { batchLangSwitch, ACK: LANG_ACK, LANG_NAME_RU } = require('./langSwitch');
+const { createMcCoins, WELCOME, WELCOME_VERSIONS } = require('./mcCoins');
+const { createFunnel } = require('./funnel');
+const { batchLangSwitch, LANG_NAME_RU, LANG_VERSIONS } = require('./langSwitch');
 const { createLeadReporter } = require('./leadReport');
 const { createMcSpot, createSpotApi } = require('./mcSpot');
 const { checkRule, similar, changed, activeRuleTexts } = require('./learn');
@@ -408,7 +409,10 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   }
 
   // бонусы Instagram (подписка, сторис) — server/mcCoins.js; B3 ставит воронка (server/mcSpot.js)
-  const coins = createMcCoins({ cfg, q, now, log, notifier, loyalty, mcId, sendMc: (...a) => sendMc(...a),
+  // 0.10.0: аналитика воронок (версии скриптов, клики /go/, отчёт /admin/funnel, сводка в Telegram) — server/funnel.js
+  const funnel = createFunnel({ cfg, q, now, log, wix, notifier });
+  const funnelSafe = (fn) => { try { return fn(); } catch (e) { log('error', `воронка: ${e.message}`); return null; } };
+  const coins = createMcCoins({ cfg, q, now, log, notifier, loyalty, mcId, funnel, sendMc: (...a) => sendMc(...a),
     // сторис гостя Spot (скан за 7 дней) начисляет ava-spot-server по почте гостя
     isSpotGuest: (key) => spot.recentScan(key), spotStory: (mc) => spotStatusApi.story(mc) });
   // воронка A «гость Spot через Instagram» + B3 — server/mcSpot.js
@@ -457,7 +461,10 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     const meta = saveMcMeta(m);
     q.chatUpsert.run({ phone: m.key, inb: iso(), echo: null, out: null });
     q.msgAdd.run(m.key, iso(), 'in', 'story', '[отметка AVA в сторис]');
-    return coins.onStory(m.key, meta);
+    // 0.10.0: версия ответа на сторис и учёт в воронке (ссылки в ответе нет — клики не считаются)
+    const ver = funnelSafe(() => funnel.pickVersion('story', m.key)) || 'v1';
+    funnelSafe(() => funnel.record({ script: 'story', key: m.key, version: ver, lang: null, target: null }));
+    return coins.onStory(m.key, meta, ver);
   }
 
   // ---------- вход ManyChat: /mc/inbound ----------
@@ -681,8 +688,15 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     if (ls.lang) {
       const lo = lastOut(phone);
       if (ls.only && mc && lo && lo.source === 'mc_welcome') {
-        const reply = `${LANG_ACK[ls.lang]} ${WELCOME[ls.lang](coins.followLink(ls.lang)).replace(/^(Привет|Hi|היי)! /, '')}`;
-        return applyDecision(phone, { action: 'reply', reply, lang: ls.lang, urgency: 'normal', reason: '', rs: true, why: 'lang' }, { ids, texts, base, mode, mark, mc });
+        // 0.10.0: версия ответа (lang) + версия приветствия, которое получил контакт; ссылка — /go/<token> при FUNNEL_REDIRECT=on.
+        // Черновик (MC_AI=draft) учитывается как отправка только после «Send» Влада.
+        let link = coins.followLink(ls.lang); let funnelId = null;
+        const wv = funnelSafe(() => funnel.lastVersion(phone, 'welcome')) || 'v1';
+        const lv = funnelSafe(() => funnel.pickVersion('lang', phone)) || 'v1';
+        const rec = funnelSafe(() => funnel.record({ script: 'lang', key: phone, version: lv, lang: ls.lang, target: link, status: 'pending', meta: { welcome: wv } }));
+        if (rec) { link = rec.link; funnelId = rec.id; }
+        const reply = (LANG_VERSIONS[lv] || LANG_VERSIONS.v1)(ls.lang, (WELCOME_VERSIONS[wv] || WELCOME)[ls.lang](link));
+        return applyDecision(phone, { action: 'reply', reply, lang: ls.lang, urgency: 'normal', reason: '', rs: true, why: 'lang', funnelId }, { ids, texts, base, mode, mark, mc });
       }
     }
     // 0.9.0: просьба о переносе — реальные слоты из Wix (RESCHEDULE_SLOTS). null — не про перенос (или dry) → обычный ИИ
@@ -715,7 +729,8 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   // d.rs — текст написал сервер (поток переноса): guard не нужен (текст «перенесли» сервер шлёт только из resched.decide после Wix),
   // но режим канала (draft/on) соблюдается так же, как для ответов ИИ.
   async function applyDecision(phone, d, { ids, texts, base, mode, mark, mc }) {
-    if (humanActive(phone)) { mark('human', d.reply, 'Влад ответил, пока думал ИИ'); return 'human'; }
+    const fset = (status, draftId = null) => { if (d.funnelId) funnelSafe(() => funnel.setStatus(d.funnelId, status, draftId)); };
+    if (humanActive(phone)) { fset('cancelled'); mark('human', d.reply, 'Влад ответил, пока думал ИИ'); return 'human'; }
     const problem = d.rs ? null : guard(d.reply, { studioDigits: cfg.STUDIO_WA });
 
     if (d.action === 'handoff') {
@@ -726,6 +741,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       const id = q.draftAdd.run(phone, iso(), 'handoff', JSON.stringify(ids), JSON.stringify(texts), ack ? '' : d.reply, JSON.stringify(d), 'pending').lastInsertRowid;
       await notify('handoff', { ...base, reason: d.reason, urgency: d.urgency, ack, link: draftLink(id) });
       mark('handoff', d.reply, `${d.urgency === 'urgent' ? 'URGENT: ' : ''}${d.reason}`.slice(0, 200));
+      fset('cancelled');
       if (mc) await mcHandedOff(phone);
       return 'handoff';
     }
@@ -733,12 +749,14 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     // reply
     if (mode === 'draft' || problem) {
       const id = q.draftAdd.run(phone, iso(), 'draft', JSON.stringify(ids), JSON.stringify(texts), d.reply, JSON.stringify(d), 'pending').lastInsertRowid;
+      fset('pending', id);
       await notify('draft', { ...base, reply: d.reply, link: draftLink(id), note: problem ? `held back: ${problem}` : (d.why === 'lang' ? 'client asked to switch language — welcome repeated' : d.rs ? 'reschedule flow (real Wix slots)' : null) });
       mark('drafted', d.reply, problem ? `проверка: ${problem}` : (d.why === 'lang' ? 'смена языка: черновик Владу' : d.rs ? 'перенос: черновик Владу' : 'черновик Владу'));
       return 'drafted';
     }
     const tag = d.why === 'lang' ? 'смена языка' : d.rs ? 'перенос' : null;
     await sendTo(phone, d.reply, tag || 'ИИ-ответ', d.why === 'lang' ? 'lang' : d.rs ? 'rs' : 'ai');
+    fset('sent');
     mark('answered', d.reply, tag);
     return 'answered';
   }
@@ -787,6 +805,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     if (!windowOpen(d.phone)) return { ok: false, error: isMcKey(d.phone) ? 'прошло 24 ч с последнего сообщения клиента — ответить можно только из приложения Instagram / ManyChat Live Chat' : 'прошло 24 ч с последнего сообщения клиента — ответить можно только из приложения' };
     await sendTo(d.phone, body.slice(0, isMcKey(d.phone) ? 1000 : 4000), 'ответ Влада через бота', 'owner');
     q.draftDone.run('sent', body, iso(), id);
+    funnelSafe(() => funnel.onDraftDone(id, 'sent'));
     // Одобренный черновик — это ответ бота, а не «Влад ведёт диалог сам»: бот НЕ замолкает,
     // следующий вопрос клиента снова придёт черновиком (решение Влада 2.12.2026).
     // Текст изменён → после ответа (не задерживая отправку) ищем в правке общее правило (LEARN_FROM_EDITS).
@@ -839,6 +858,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   function skipDraft(id) {
     const d = q.draftGet.get(id);
     const r = q.draftDone.run('skipped', null, iso(), id);
+    if (r.changes > 0) funnelSafe(() => funnel.onDraftDone(id, 'skipped'));
     // Instagram / Messenger: «отвечу сам» — ответ из приложения сервер не увидит, поэтому бот замолкает сразу
     if (r.changes > 0 && d && isMcKey(d.phone)) silence(d.phone);
     return { ok: r.changes > 0 };
@@ -894,6 +914,8 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   }
 
   return { enqueue, processDue, planReminder, handleWixReminder, planConfirm, handleWixConfirm, resolveReschedule, reconcile, reconcileDue, handleEvents, handleInbox,
+    funnel, funnelReport: (o) => funnel.report(o), funnelClick: (t, o) => funnel.click(t, o),
+    processFunnelWeekly: async () => { try { return funnel.weeklyDue() ? await funnel.runWeekly() : null; } catch (e) { log('error', `воронка: сводка: ${e.message}`); return null; } },
     ai, handleAiBatch, processAiDue, handleMcInbound, handleMcFollow, handleMcStory, handleSpotScan, handleSpotClick, handleSpotRegistered, processSpotDue, processLeadDue: () => lead.processDue(), leadCounts: () => lead.counts(), spotCounts: () => spot.counts(), spotInspect: () => spot.inspect, mcMeta, chatInfo, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
     sendText, windowOpen, humanActive, unstop, resetMcContact, stats, log, isStop,
     learnFromEdit, activeRules, revokeRule, listRules, ruleLink, rulesLink, checkRuleLink, checkRulesLink,

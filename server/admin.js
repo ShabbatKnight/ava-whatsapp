@@ -28,6 +28,7 @@ ${rows(sends, [(r) => tz(r.created_at, cfg.TIMEZONE), (r) => esc(r.kind), (r) =>
 <table><tr><th>номер</th><th>причина</th><th>когда</th></tr>
 ${rows(stats.stoplist, [(r) => esc(r.phone), (r) => 'стоп: ' + esc(r.reason), (r) => tz(r.at, cfg.TIMEZONE)])}
 ${rows(stats.bad, [(r) => esc(r.phone), (r) => 'не в WhatsApp ' + esc(r.code), (r) => tz(r.at, cfg.TIMEZONE)])}</table>
+<p><a href="/admin/funnel?k=${esc(encodeURIComponent(key))}">ManyChat funnels (by script and version) →</a></p>
 <p><form method="post" action="/admin/unstop?k=${esc(encodeURIComponent(key))}"><input name="phone" placeholder="номер целиком"> <button>Снять стоп / пометку</button></form></p>
 <p><form method="post" action="/admin/mc-reset?k=${esc(encodeURIComponent(key))}"><input name="mc" placeholder="ManyChat contact id"> <button>Reset ManyChat test contact</button></form></p>
 <h2>Входящие (inbox)</h2><table><tr><th>когда</th><th>номер</th><th>текст</th><th>статус</th><th>заметка</th></tr>
