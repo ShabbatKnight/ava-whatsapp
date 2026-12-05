@@ -25,7 +25,7 @@ const service = createService({ cfg, store, provider, wix, notifier, ai, manycha
 const app = createApp({ cfg, service, store, provider });
 
 app.listen(cfg.PORT, () => {
-  console.log(`[wa] ava-whatsapp ${cfg.VERSION} :${cfg.PORT} режим=${cfg.MODE} виды=${cfg.KINDS.join(',') || '—'} провайдер=${provider.name} ИИ=${cfg.AI}${ai.configured() ? '' : '(без ключа)'} ManyChat=${cfg.MC.AI} коины=${cfg.MC.coins.mode} spot=${cfg.MC.spot.mode} lead=${cfg.MC.spot.lead} воронка=redirect:${cfg.FUNNEL.redirect ? 'on' : 'off'},weekly:${cfg.FUNNEL.weekly ? 'on' : 'off'}${manychat.configured() ? '' : '(без токена)'} обучение=${cfg.LEARN ? 'on' : 'off'} telegram=${notifier.configured() ? 'да' : 'нет'}${provider.configured() ? '' : ' (ключи не заданы)'}`);
+  console.log(`[wa] ava-whatsapp ${cfg.VERSION} :${cfg.PORT} режим=${cfg.MODE} виды=${cfg.KINDS.join(',') || '—'} провайдер=${provider.name} ИИ=${cfg.AI}${ai.configured() ? '' : '(без ключа)'} ManyChat=${cfg.MC.AI} коины=${cfg.MC.coins.mode} spot=${cfg.MC.spot.mode} lead=${cfg.MC.spot.lead} воронка=redirect:${cfg.FUNNEL.redirect ? 'on' : 'off'},weekly:${cfg.FUNNEL.weekly ? 'on' : 'off'},terminal:${cfg.PAY_SALES && cfg.PAY_SALES.url && cfg.PAY_SALES.token ? 'on' : 'off'}${manychat.configured() ? '' : '(без токена)'} обучение=${cfg.LEARN ? 'on' : 'off'} telegram=${notifier.configured() ? 'да' : 'нет'}${provider.configured() ? '' : ' (ключи не заданы)'}`);
 });
 
 // Планировщик: очередь — каждые 30 с; ночная сверка — раз в день после WA_RECONCILE_AT (04:50 по Израилю)

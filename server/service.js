@@ -9,6 +9,7 @@ const { guard } = require('./ai');
 const { isMcKey, mcId, mcRules, CHANNEL_LABEL } = require('./manychat');
 const { createMcCoins, WELCOME, WELCOME_VERSIONS } = require('./mcCoins');
 const { createFunnel } = require('./funnel');
+const { createPaySales } = require('./paySales');
 const { batchLangSwitch, LANG_NAME_RU, LANG_VERSIONS } = require('./langSwitch');
 const { createLeadReporter } = require('./leadReport');
 const { createMcSpot, createSpotApi } = require('./mcSpot');
@@ -27,7 +28,7 @@ function isStop(text) {
   return STOP_WORDS.has(t);
 }
 
-function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null, ai = null, manychat = null, learner = null, loyalty = null, spotApi = null, leadFetch = null }) {
+function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null, ai = null, manychat = null, learner = null, loyalty = null, spotApi = null, leadFetch = null, paySales = null }) {
   const { q } = store;
   const iso = (t = now()) => new Date(t).toISOString();
   const allowlist = new Set(cfg.TEST_ALLOWLIST.map((p) => toE164(p)).filter(Boolean));
@@ -410,7 +411,9 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
 
   // бонусы Instagram (подписка, сторис) — server/mcCoins.js; B3 ставит воронка (server/mcSpot.js)
   // 0.10.0: аналитика воронок (версии скриптов, клики /go/, отчёт /admin/funnel, сводка в Telegram) — server/funnel.js
-  const funnel = createFunnel({ cfg, q, now, log, wix, notifier });
+  // 0.10.1: + оплаты терминала pay.anivea.com (PAY_SALES_URL/PAY_SALES_TOKEN; без них — только Wix) — server/paySales.js
+  const pay = paySales || createPaySales(cfg.PAY_SALES || {});
+  const funnel = createFunnel({ cfg, q, now, log, wix, notifier, pay });
   const funnelSafe = (fn) => { try { return fn(); } catch (e) { log('error', `воронка: ${e.message}`); return null; } };
   const coins = createMcCoins({ cfg, q, now, log, notifier, loyalty, mcId, funnel, sendMc: (...a) => sendMc(...a),
     // сторис гостя Spot (скан за 7 дней) начисляет ava-spot-server по почте гостя
