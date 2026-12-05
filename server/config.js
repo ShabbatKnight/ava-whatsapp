@@ -137,6 +137,25 @@ function loadConfig(env = process.env) {
       },
     },
 
+    // 0.10.0 — аналитика воронок ManyChat (приветствие B1, сторис, смена языка): версии скриптов, клики, ответы,
+    // регистрации IG25, коины, оплаты. Учёт отправок в базе идёт всегда (клиенту ничего не меняет).
+    FUNNEL: {
+      // on — ссылка в приветствии/смене языка идёт через ${WA_PUBLIC_URL}/go/<токен> (302 на ту же ссылку регистрации);
+      // off (по умолчанию) — текст и ссылка дословно как в 0.9.1, клики не считаются
+      redirect: String(env.FUNNEL_REDIRECT || 'off').toLowerCase() === 'on',
+      // веса версий текста: {"welcome":{"v1":100}} — по умолчанию 100% v1 (текущие тексты). Неизвестная версия игнорируется.
+      variants: (() => { try { const v = JSON.parse(env.FUNNEL_VARIANTS || '{}'); return v && typeof v === 'object' ? v : {}; } catch { console.error('[config] FUNNEL_VARIANTS: неверный JSON'); return {}; } })(),
+      // еженедельная сводка в Telegram: вс после FUNNEL_WEEKLY_AT по Израилю. off (по умолчанию) | on
+      weekly: String(env.FUNNEL_WEEKLY || 'off').toLowerCase() === 'on',
+      weeklyAt: env.FUNNEL_WEEKLY_AT || '10:00',
+      replyDays: Number(env.FUNNEL_REPLY_DAYS || 7),       // «ответил» — входящее в течение N дней после сообщения скрипта
+      regDays: Number(env.FUNNEL_REG_DAYS || 14),          // регистрация IG25 засчитывается N дней после сообщения
+      payDays: Number(env.FUNNEL_PAY_DAYS || 60),          // оплата засчитывается N дней после регистрации (или сообщения)
+      timeMatchMin: Number(env.FUNNEL_TIME_MATCH_MIN || 60), // «вероятная» связь: регистрация IG25 ≤ N мин после единственного клика
+      wixCacheMin: Number(env.FUNNEL_WIX_CACHE_MIN || 30), // кэш чтений Wix для отчёта
+      maxPeople: Number(env.FUNNEL_MAX_PEOPLE || 200),     // не больше N поисков заказов на один отчёт
+    },
+
     PROVIDER: env.WA_PROVIDER || 'telnyx',
     TELNYX: {
       apiKey: env.TELNYX_API_KEY || '',

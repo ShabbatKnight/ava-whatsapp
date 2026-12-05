@@ -110,6 +110,21 @@ CREATE TABLE IF NOT EXISTS reschedules (
   offers TEXT, chosen TEXT, status TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS reschedules_chat ON reschedules(chat, id);
+-- 0.10.0: аналитика воронок ManyChat. Одна строка — одно сообщение скрипта контакту (welcome / story / lang) с версией текста.
+-- token — короткий код для /go/<token> (клик однозначно = контакт + версия). status: sent | pending (черновик Владу) | skipped | cancelled
+CREATE TABLE IF NOT EXISTS funnel_sends (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE NOT NULL, mc_key TEXT NOT NULL, script TEXT NOT NULL, version TEXT NOT NULL,
+  lang TEXT, target TEXT, redirect INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, draft_id INTEGER, meta TEXT,
+  created_at TEXT NOT NULL, sent_at TEXT, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS funnel_sends_sent ON funnel_sends(script, status, sent_at);
+CREATE INDEX IF NOT EXISTS funnel_sends_key ON funnel_sends(mc_key, script);
+CREATE INDEX IF NOT EXISTS funnel_sends_draft ON funnel_sends(draft_id);
+-- клики /go/<token>: все (первый и повторные); bot=1 — превью ссылок / роботы / HEAD (в конверсию не идут)
+CREATE TABLE IF NOT EXISTS funnel_clicks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL, at TEXT NOT NULL, bot INTEGER NOT NULL DEFAULT 0, ua TEXT, ip_hash TEXT
+);
+CREATE INDEX IF NOT EXISTS funnel_clicks_token ON funnel_clicks(token, at);
 CREATE TABLE IF NOT EXISTS links (
   code TEXT PRIMARY KEY, booking_id TEXT NOT NULL, lang TEXT NOT NULL, created_at TEXT NOT NULL,
   clicks INTEGER DEFAULT 0, last_click_at TEXT, last_target TEXT
@@ -276,6 +291,22 @@ CREATE TABLE IF NOT EXISTS links (
     rsChoose: db.prepare("UPDATE reschedules SET chosen=?, status='requested', updated_at=? WHERE id=? AND status='offered'"),
     rsClaim: db.prepare("UPDATE reschedules SET status=?, updated_at=? WHERE id=? AND status='requested'"),
     rsRecent: db.prepare('SELECT * FROM reschedules ORDER BY id DESC LIMIT ?'),
+    funnelAdd: db.prepare(`INSERT INTO funnel_sends (token,mc_key,script,version,lang,target,redirect,status,draft_id,meta,created_at,sent_at,updated_at)
+      VALUES (@token,@mc_key,@script,@version,@lang,@target,@redirect,@status,@draft_id,@meta,@now,@sent_at,@now)`),
+    funnelByToken: db.prepare('SELECT * FROM funnel_sends WHERE token=?'),
+    funnelById: db.prepare('SELECT * FROM funnel_sends WHERE id=?'),
+    funnelSetStatus: db.prepare("UPDATE funnel_sends SET status=@status, sent_at=CASE WHEN @status='sent' THEN COALESCE(sent_at,@now) ELSE sent_at END, draft_id=COALESCE(@draft_id,draft_id), updated_at=@now WHERE id=@id AND status IN ('pending','sent')"),
+    funnelByDraft: db.prepare("SELECT * FROM funnel_sends WHERE draft_id=? AND status='pending'"),
+    funnelLastVersion: db.prepare("SELECT version FROM funnel_sends WHERE mc_key=? AND script=? AND status='sent' ORDER BY id DESC LIMIT 1"),
+    funnelSentBetween: db.prepare("SELECT * FROM funnel_sends WHERE status='sent' AND sent_at>=? AND sent_at<=? ORDER BY id"),
+    funnelClickAdd: db.prepare('INSERT INTO funnel_clicks (token,at,bot,ua,ip_hash) VALUES (?,?,?,?,?)'),
+    funnelClicks: db.prepare('SELECT * FROM funnel_clicks WHERE token=? ORDER BY id'),
+    funnelClicksBetween: db.prepare(`SELECT c.*, s.mc_key, s.id send_id FROM funnel_clicks c JOIN funnel_sends s ON s.token=c.token
+      WHERE c.bot=0 AND c.at>=? AND c.at<? ORDER BY c.at`),
+    // входящие клиента (не отметки сторис) — для «ответил» и поиска email
+    msgInAfter: db.prepare("SELECT at, text FROM messages WHERE phone=? AND dir='in' AND source IS NULL AND at>? AND at<=? ORDER BY id"),
+    msgInAll: db.prepare("SELECT at, text FROM messages WHERE phone=? AND dir='in' AND source IS NULL ORDER BY id"),
+    coinsStoryOkBetween: db.prepare("SELECT * FROM mc_coins WHERE mc_key=? AND kind='story' AND status='ok' AND at>=? AND at<=? ORDER BY id"),
     linkAdd: db.prepare('INSERT OR IGNORE INTO links (code,booking_id,lang,created_at) VALUES (?,?,?,?)'),
     linkGet: db.prepare('SELECT * FROM links WHERE code=?'),
     linkClick: db.prepare('UPDATE links SET clicks=clicks+1, last_click_at=?, last_target=? WHERE code=?'),

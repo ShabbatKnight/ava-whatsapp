@@ -38,4 +38,10 @@ function batchLangSwitch(texts) {
 const ACK = { ru: 'Конечно!', en: 'Sure!', he: 'בטח!' };
 const LANG_NAME_RU = { ru: 'русский', en: 'английский', he: 'иврит' };
 
-module.exports = { detectLangSwitch, batchLangSwitch, ACK, LANG_NAME_RU };
+// 0.10.0: версии ответа на смену языка (server/funnel.js). v1 — как в 0.9.1: «Конечно!» + приветствие B1 без «Привет!».
+// welcomeText — приветствие на нужном языке (той версии, что получил контакт), уже со ссылкой.
+const LANG_VERSIONS = {
+  v1: (lang, welcomeText) => `${ACK[lang]} ${welcomeText.replace(/^(Привет|Hi|היי)! /, '')}`,
+};
+
+module.exports = { detectLangSwitch, batchLangSwitch, ACK, LANG_NAME_RU, LANG_VERSIONS };
