@@ -155,6 +155,9 @@ function loadConfig(env = process.env) {
       wixCacheMin: Number(env.FUNNEL_WIX_CACHE_MIN || 30), // кэш чтений Wix для отчёта
       maxPeople: Number(env.FUNNEL_MAX_PEOPLE || 200),     // не больше N поисков заказов на один отчёт
     },
+    // 0.10.1 — оплаты терминала pay.anivea.com в отчёте воронок (только чтение). Оба пустые — источник выключен (как в 0.10.0).
+    // PAY_SALES_URL = https://pay.anivea.com/api/internal/sales; PAY_SALES_TOKEN = FUNNEL_READ_TOKEN терминала (та же строка).
+    PAY_SALES: { url: (env.PAY_SALES_URL || '').trim(), token: (env.PAY_SALES_TOKEN || '').trim() },
 
     PROVIDER: env.WA_PROVIDER || 'telnyx',
     TELNYX: {

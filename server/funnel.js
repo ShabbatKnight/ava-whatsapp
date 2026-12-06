@@ -11,12 +11,14 @@
 //     (2) по времени — регистрация ≤ FUNNEL_TIME_MATCH_MIN после клика, и в этом окне кликнул только этот контакт → «probable»;
 //     остальное — только когортой (все регистрации IG25 за период);
 //   • коины за сторис — mc_coins (kind story, ok);
-//   • оплаты — Wix eCommerce Search Orders по email/contactId (PAID), после регистрации (или сообщения) ≤ FUNNEL_PAY_DAYS.
-//     Терминал pay.anivea.com (Hyp) и оплаты в студии сюда не попадают.
+//   • оплаты — Wix eCommerce Search Orders по email/contactId (PAID), после регистрации (или сообщения) ≤ FUNNEL_PAY_DAYS;
+//     0.10.1: + терминал pay.anivea.com (Hyp) по email (PAY_SALES_URL + PAY_SALES_TOKEN, server/paySales.js), без двойного
+//     счёта с Wix (mergeSales). Наличные в студии сюда не попадают.
 const crypto = require('crypto');
 const T = require('./time');
 const { extractEmail, WELCOME_VERSIONS, STORY_VERSIONS } = require('./mcCoins');
 const { LANG_VERSIONS } = require('./langSwitch');
+const { mergeSales } = require('./paySales');
 
 const DAY = 24 * 3600e3;
 const SCRIPTS = ['welcome', 'lang', 'story'];
@@ -41,7 +43,7 @@ function pickByWeights(weights, known, seed) {
   return list[list.length - 1][0];
 }
 
-function createFunnel({ cfg, q, now, log, wix = null, notifier = null }) {
+function createFunnel({ cfg, q, now, log, wix = null, notifier = null, pay = null }) {
   const F = cfg.FUNNEL || { redirect: false, variants: {}, weekly: false, weeklyAt: '10:00', replyDays: 7, regDays: 14, payDays: 60, timeMatchMin: 60, wixCacheMin: 30, maxPeople: 200 };
   const iso = (t = now()) => new Date(t).toISOString();
   const code = () => ((cfg.MC && cfg.MC.coins && cfg.MC.coins.followPromo) || 'IG25');
@@ -128,28 +130,48 @@ function createFunnel({ cfg, q, now, log, wix = null, notifier = null }) {
       return [...set];
     };
 
-    // оплаты (кэш по email/contactId, лимит поисков на отчёт)
-    let lookups = 0; let truncated = false; let ordersError = null;
+    // оплаты (кэш по email/contactId, лимит поисков на отчёт): Wix eCommerce + терминал (0.10.1), без двойного счёта
+    let lookups = 0; let truncated = false; let ordersError = null; let termError = null;
+    const hasWix = Boolean(wix && wix.paidOrders);
+    const hasPay = Boolean(pay && pay.configured && pay.configured());
     async function ordersFor(email, contactId, fromIso) {
-      if (!wix || !wix.paidOrders || (!email && !contactId)) return null;
+      if ((!hasWix && !hasPay) || (!email && !contactId)) return null;
       const k = `ord:${email || contactId}`;
       if (!cache.has(k) || now() - cache.get(k).at >= F.wixCacheMin * 60e3) {
         if (lookups >= F.maxPeople) { truncated = true; return null; }
         lookups++;
       }
+      let got;
       try {
-        const all = await cached(k, () => wix.paidOrders({ email, contactId }));
-        const to = iso(Date.parse(fromIso) + F.payDays * DAY);
-        return all.filter((o) => o.date && o.date >= fromIso && o.date <= to);
-      } catch (e) { ordersError = `Orders: ${String(e.message).slice(0, 160)}`; return null; }
+        got = await cached(k, async () => {
+          let w = []; let t = []; let wOk = !hasWix; let tOk = !hasPay || !email;
+          if (hasWix) { try { w = await wix.paidOrders({ email, contactId }); wOk = true; } catch (e) { ordersError = `Orders: ${String(e.message).slice(0, 160)}`; } }
+          if (hasPay && email) { try { t = await pay.salesFor(email); tOk = true; } catch (e) { termError = `Terminal: ${String(e.message).slice(0, 160)}`; } }
+          if (!wOk && !tOk) throw new Error('no order source');
+          return { merged: mergeSales(w, t), partial: !wOk || !tOk };
+        });
+      } catch (e) { return null; }
+      // неполный результат (один источник упал) не кэшируем: повтор в следующем отчёте
+      if (got.partial) cache.delete(k);
+      const to = iso(Date.parse(fromIso) + F.payDays * DAY);
+      return got.merged.filter((o) => o.date && o.date >= fromIso && o.date <= to);
     }
+    const addPaid = (r, orders) => {
+      for (const o of orders) {
+        r.revenue += o.total;
+        if (o.source === 'terminal') { r.revenueTerminal += o.total; if (o.dup) r.dups++; } else r.revenueWix += o.total;
+        if (o.kind === 'booking') r.bookings++; if (o.kind === 'gift') r.gifts++;
+      }
+      if (orders.some((o) => o.source !== 'terminal')) r.paidWix++;
+      if (orders.some((o) => o.source === 'terminal')) r.paidTerminal++;
+    };
 
     const usedByTime = new Set();
     const matchedReds = new Set();
     const groups = new Map();
     const g = (s) => {
       const k = `${s.script}.${s.version}`;
-      if (!groups.has(k)) groups.set(k, { script: s.script, version: s.version, sent: 0, clicked: 0, clicksTotal: 0, replied: 0, registered: 0, registeredProbable: 0, coins: 0, paid: 0, revenue: 0, bookings: 0, gifts: 0, redirect: 0 });
+      if (!groups.has(k)) groups.set(k, { script: s.script, version: s.version, sent: 0, clicked: 0, clicksTotal: 0, replied: 0, registered: 0, registeredProbable: 0, coins: 0, paid: 0, revenue: 0, bookings: 0, gifts: 0, redirect: 0, paidWix: 0, paidTerminal: 0, revenueWix: 0, revenueTerminal: 0, dups: 0 });
       return groups.get(k);
     };
 
@@ -188,10 +210,7 @@ function createFunnel({ cfg, q, now, log, wix = null, notifier = null }) {
       // оплата: email регистрации, иначе известный email контакта; contactId — из регистрации
       const email = (reg && reg.email) || emails[0] || null;
       const orders = await ordersFor(email, reg ? reg.contactId : null, (reg && reg.createdDate) || s.sent_at);
-      if (orders && orders.length) {
-        r.paid++;
-        for (const o of orders) { r.revenue += o.total; if (o.kind === 'booking') r.bookings++; if (o.kind === 'gift') r.gifts++; }
-      }
+      if (orders && orders.length) { r.paid++; addPaid(r, orders); }
     }
 
     // когорта: все регистрации IG25 за период (код можно ввести и в кабинете — не только из Instagram)
@@ -199,18 +218,20 @@ function createFunnel({ cfg, q, now, log, wix = null, notifier = null }) {
     if (reds) {
       const inPeriod = reds.filter((x) => x.createdDate >= since && x.createdDate <= until);
       cohort = { total: inPeriod.length, awarded: inPeriod.filter((x) => x.status === 'awarded' || x.awardedDate).length,
-        matched: inPeriod.filter((x) => matchedReds.has(x.id)).length, paid: 0, revenue: 0 };
+        matched: inPeriod.filter((x) => matchedReds.has(x.id)).length, paid: 0, revenue: 0,
+        paidWix: 0, paidTerminal: 0, revenueWix: 0, revenueTerminal: 0, dups: 0, bookings: 0, gifts: 0 };
       for (const x of inPeriod) {
         const orders = await ordersFor(x.email, x.contactId, x.createdDate);
-        if (orders && orders.length) { cohort.paid++; cohort.revenue += orders.reduce((a, o) => a + o.total, 0); }
+        if (orders && orders.length) { cohort.paid++; addPaid(cohort, orders); }
       }
     }
     if (ordersError) wixError = wixError ? `${wixError}; ${ordersError}` : ordersError;
+    if (termError) notes.push(`Terminal (pay.anivea.com) data unavailable: ${termError} — terminal payments may be missing.`);
     if (truncated) notes.push(`Order lookups capped at ${F.maxPeople} per report (FUNNEL_MAX_PEOPLE) — paid/revenue may be undercounted.`);
 
     const order = (x) => SCRIPTS.indexOf(x.script) * 100 + Number(String(x.version).replace(/\D/g, '') || 0);
     const rows = [...groups.values()].sort((a, b) => order(a) - order(b));
-    return { since, until, days, rows, cohort, wixError, notes, redirect: Boolean(F.redirect), code: code() };
+    return { since, until, days, rows, cohort, wixError, notes, redirect: Boolean(F.redirect), code: code(), terminal: hasPay };
   }
 
   // ---------- выводы: 1–2 строки ----------
@@ -262,13 +283,27 @@ function createFunnel({ cfg, q, now, log, wix = null, notifier = null }) {
     return { cur, prev, html };
   }
   function weeklyText(cur, prev) {
-    const lines = cur.rows.map((r) => `<b>${esc(r.script)}.${esc(r.version)}</b>: sent ${r.sent} · clicked ${r.redirect ? r.clicked : '—'} · replied ${r.replied} · reg ${OFFERS_IG25.has(r.script) ? `${r.registered}${r.registeredProbable ? `+${r.registeredProbable}~` : ''}` : 'n/a'} · coins ${r.coins} · paid ${r.paid} · ${money(r.revenue)}`);
-    const c = cur.cohort ? `\n${esc(cur.code)} sign-ups (all sources, cohort): ${cur.cohort.total}, matched to Instagram contacts ${cur.cohort.matched}, paid ${cur.cohort.paid} · ${money(cur.cohort.revenue)}` : '';
+    const lines = cur.rows.map((r) => `<b>${esc(r.script)}.${esc(r.version)}</b>: sent ${r.sent} · clicked ${r.redirect ? r.clicked : '—'} · replied ${r.replied} · reg ${OFFERS_IG25.has(r.script) ? `${r.registered}${r.registeredProbable ? `+${r.registeredProbable}~` : ''}` : 'n/a'} · coins ${r.coins} · paid ${r.paid} · ${money(r.revenue)}${srcSplit(r, cur.terminal)}`);
+    const c = cur.cohort ? `\n${esc(cur.code)} sign-ups (all sources, cohort): ${cur.cohort.total}, matched to Instagram contacts ${cur.cohort.matched}, paid ${cur.cohort.paid} · ${money(cur.cohort.revenue)}${srcSplit(cur.cohort, cur.terminal)}` : '';
     const ins = insights(cur, prev).map((x) => `→ ${esc(x)}`).join('\n');
-    return `📊 <b>ManyChat funnels · last 7 days</b>\n${lines.join('\n') || 'No funnel messages.'}${c}${cur.wixError ? `\n⚠️ Wix: ${esc(cur.wixError)}` : ''}\n\n${ins}\n\n<a href="${esc(cfg.PUBLIC_URL)}/admin/funnel">Full report</a> (admin key)`;
+    return `📊 <b>ManyChat funnels · last 7 days</b>\n${lines.join('\n') || 'No funnel messages.'}${c}${cur.wixError ? `\n⚠️ Wix: ${esc(cur.wixError)}` : ''}${(cur.notes || []).filter((n) => n.startsWith('Terminal')).map((n) => `\n⚠️ ${esc(n)}`).join('')}\n\n${ins}\n\n<a href="${esc(cfg.PUBLIC_URL)}/admin/funnel">Full report</a> (admin key)`;
   }
 
   return { pickVersion, lastVersion, record, setStatus, onDraftDone, click, report, insights, weeklyDue, runWeekly, weeklyText, redirectOn: () => Boolean(F.redirect) };
+}
+
+// ---------- разбивка оплат по источнику (0.10.1) ----------
+function paidSplit(r, terminal) {
+  if (!terminal || !r.paid) return '';
+  return `<br><small>wix ${r.paidWix || 0} · terminal ${r.paidTerminal || 0}</small>`;
+}
+function revSplit(r, terminal) {
+  if (!terminal || !r.revenue) return '';
+  return `<br><small>wix ${money(r.revenueWix || 0)} · terminal ${money(r.revenueTerminal || 0)}${r.dups ? ` · ${r.dups} in both` : ''}</small>`;
+}
+function srcSplit(r, terminal) {
+  if (!terminal || !r.revenue) return '';
+  return ` (wix ${money(r.revenueWix || 0)} · terminal ${money(r.revenueTerminal || 0)})`;
 }
 
 // ---------- страница /admin/funnel (интерфейс на английском) ----------
@@ -281,7 +316,7 @@ function renderFunnel(rep, { key = '', days = 7 } = {}) {
     const clicked = r.redirect ? `${r.clicked}${r.clicksTotal > r.clicked ? ` <small>(${r.clicksTotal} clicks)</small>` : ''}` : '<small>off</small>';
     const cells = [esc(r.script), esc(r.version), r.sent, clicked, r.replied,
       ig ? `${r.registered}${r.registeredProbable ? ` <small>+${r.registeredProbable} probable</small>` : ''}` : '<small>n/a</small>',
-      r.coins, r.paid, `${money(r.revenue)}${r.bookings || r.gifts ? `<br><small>${r.bookings} booking · ${r.gifts} gift</small>` : ''}`,
+      r.coins, `${r.paid}${paidSplit(r, rep.terminal)}`, `${money(r.revenue)}${revSplit(r, rep.terminal)}${r.bookings || r.gifts ? `<br><small>${r.bookings} booking · ${r.gifts} gift</small>` : ''}`,
       r.redirect ? pct(r.clicked, r.sent) : '—', pct(r.replied, r.sent), ig ? pct(reg, r.sent) : '—', ig && r.redirect ? pct(reg, r.clicked) : '—',
       ig ? pct(r.paid, reg) : '—', pct(r.paid, r.sent)];
     return `<tr>${cells.map((c) => `<td>${c}</td>`).join('')}</tr>`;
@@ -300,14 +335,14 @@ ${rep.notes.map((n) => `<p class="warn">${esc(n)}</p>`).join('')}
 <table><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr>${rows || `<tr><td colspan="${head.length}">No funnel messages in this period.</td></tr>`}</table>
 <h2>${esc(rep.code)} sign-ups — cohort (all sources)</h2>
 ${c ? `<table><tr><th>Sign-ups with ${esc(rep.code)}</th><th>Coins awarded</th><th>Matched to an Instagram contact</th><th>Paid</th><th>Revenue</th></tr>
-<tr><td>${c.total}</td><td>${c.awarded}</td><td>${c.matched} (${pct(c.matched, c.total)})</td><td>${c.paid}</td><td>${money(c.revenue)}</td></tr></table>` : '<p>—</p>'}
+<tr><td>${c.total}</td><td>${c.awarded}</td><td>${c.matched} (${pct(c.matched, c.total)})</td><td>${c.paid}${paidSplit(c, rep.terminal)}</td><td>${money(c.revenue)}${revSplit(c, rep.terminal)}</td></tr></table>` : '<p>—</p>'}
 <h2>How to read</h2>
 <ul><li><b>Sent</b> — welcome: text handed to ManyChat on follow; story: story mention/share answered; lang: language-switch reply sent (draft counts only after you press Send).</li>
 <li><b>Clicked</b> — unique contacts who opened the tracked link /go/… (only when FUNNEL_REDIRECT=on). Link previews and bots are not counted.</li>
 <li><b>Replied</b> — the contact wrote in Direct within FUNNEL_REPLY_DAYS (default 7) after the message.</li>
 <li><b>Registered</b> — ${esc(rep.code)} record in PromoRedemptions linked to the contact: <i>exact</i> by email (email the contact wrote in Direct); <i>probable</i> — sign-up within FUNNEL_TIME_MATCH_MIN after this contact's click while nobody else clicked. Unlinked sign-ups are only in the cohort table (cohort-level, not per person).</li>
 <li><b>Coins</b> — ${esc(rep.code)} record has status awarded (welcome/lang); story — story coins awarded by the bot.</li>
-<li><b>Paid / Revenue</b> — paid Wix eCommerce orders (online bookings, Wix gift cards) of that email within FUNNEL_PAY_DAYS after sign-up. Terminal (pay.anivea.com) and in-studio payments are not included.</li>
+<li><b>Paid / Revenue</b> — paid purchases of that email within FUNNEL_PAY_DAYS after sign-up: Wix eCommerce orders (online bookings, Wix gift cards)${rep.terminal ? ' and terminal pay.anivea.com sales (studio QR / payment links, /gift cards, subscriber bonuses, custom amounts)' : '; terminal pay.anivea.com is <b>off</b> (PAY_SALES_URL / PAY_SALES_TOKEN not set)'}. Split: <i>wix</i> / <i>terminal</i>. A purchase found in both (same amount ±₪1 within 10 min, or a Wix booking paid at the terminal as a session within 14 days) is counted once, as terminal — shown as “in both”. Cash in the studio is not included.</li>
 <li>A person can appear in two scripts (welcome and then lang) — rows are not additive across scripts.</li></ul>
 </body></html>`;
 }

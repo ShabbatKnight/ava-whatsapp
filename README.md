@@ -105,6 +105,8 @@ WhatsApp для клиентов студии AVA. Email остаётся осн
 | `FUNNEL_REPLY_DAYS`, `FUNNEL_REG_DAYS`, `FUNNEL_PAY_DAYS` | нет | окна атрибуции: ответ в директ 7 дней после сообщения; регистрация IG25 14 дней; оплата 60 дней после регистрации (или сообщения) |
 | `FUNNEL_TIME_MATCH_MIN` | нет | «вероятная» связь: регистрация IG25 не позже N мин после клика (по умолчанию 60), и в этом окне кликнул только этот контакт |
 | `FUNNEL_WIX_CACHE_MIN`, `FUNNEL_MAX_PEOPLE` | нет | кэш чтений Wix для отчёта 30 мин; не больше 200 поисков заказов на один отчёт |
+| `PAY_SALES_URL` | нет | 0.10.1: оплаты терминала в отчёте воронок — `https://pay.anivea.com/api/internal/sales`. Пусто — терминал не учитывается (как в 0.10.0) |
+| `PAY_SALES_TOKEN` | нет | 0.10.1: токен чтения продаж терминала — **та же строка**, что `FUNNEL_READ_TOKEN` в сервисе ava-payment-system. Нужны обе переменные |
 
 ## Шаблоны: подача в Telnyx (категория UTILITY)
 
@@ -423,7 +425,7 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 
 Права ключа Wix: чтение слотов — Read Bookings Calendar Availability; перенос — Manage Bookings (уже нужен для кнопки `/b/`). Живьём Reschedule Booking не вызывался (запрет на изменения в Wix при разработке) — проверить в `on` на тестовой брони Влада. Включение: `dry` 2–3 дня (смотреть строки DRY в Telegram) → `on`.
 
-## Аналитика воронок ManyChat (0.10.0)
+## Аналитика воронок ManyChat (0.10.0; терминал — 0.10.1)
 
 Задача: по каждому скрипту ManyChat и каждой версии текста видеть воронку и оставлять самые продающие тексты. Код — `server/funnel.js`, таблицы `funnel_sends`, `funnel_clicks`. Wix — только чтение.
 
@@ -438,15 +440,19 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 | replied | входящее в директ (`messages`, не отметка сторис) за `FUNNEL_REPLY_DAYS` после сообщения | по людям |
 | registered | CMS **PromoRedemptions**, код `IG25` (`MC_FOLLOW_PROMO`). Связь с контактом: **exact** — email записи = email, который контакт писал в директ (`mcemail:<key>` или email в сообщениях); **probable** — регистрация ≤ `FUNNEL_TIME_MATCH_MIN` после клика этого контакта, и в окне больше никто не кликал. Остальное — только **когортой** (таблица «IG25 sign-ups — cohort»: все регистрации с IG25 за период, в том числе введённые в кабинете) | exact по людям; probable — оценка; остальное когортно, не по людям |
 | coins | welcome/lang — запись PromoRedemptions со `status=awarded`; story — `mc_coins` (story, ok) | по людям (для связанных) |
-| paid, revenue | Wix eCommerce **Search Orders** по email/contactId, `paymentStatus=PAID`, после регистрации (или сообщения) ≤ `FUNNEL_PAY_DAYS`; тип — запись (Bookings) или подарочная карта; сумма в ₪ | по людям (для связанных) |
+| paid, revenue | Wix eCommerce **Search Orders** по email/contactId, `paymentStatus=PAID` + (0.10.1) **терминал pay.anivea.com** по email (`PAY_SALES_URL`/`PAY_SALES_TOKEN`): сессии и доплаты через QR/ссылку, гифткарты /gift, бонусы подписчиков, произвольные суммы; после регистрации (или сообщения) ≤ `FUNNEL_PAY_DAYS`; тип — запись или подарочная карта; сумма в ₪ (терминал — без коинов); разбивка **wix / terminal** | по людям (для связанных) |
 
-Не входит: оплаты терминала pay.anivea.com (Hyp) и в студии; регистрации без ссылки/email, которые нельзя связать (они в когорте). Один человек может быть и в `welcome`, и в `lang` — строки по скриптам не складываются.
+Не входит: наличные в студии; регистрации без ссылки/email, которые нельзя связать (они в когорте). Терминал ищется только по email (по contactId — нет).
+
+**Терминал и Wix без двойного счёта (0.10.1, `server/paySales.js` → `mergeSales`).** Обычно это разные деньги (Wix — онлайн на сайте, терминал — студия и /gift). Пересечение — когда заказ Wix отмечен оплаченным, а деньги прошли через терминал. Номера заказа Wix в терминале нет, поэтому правило (тот же email): **A** — сумма совпадает (±₪1) и время оплат отличается ≤ 10 мин; **B** — заказ Wix = запись, продажа терминала = сессия (`type session`), оплачена в терминале ≤ 14 дней после заказа Wix и не меньше его суммы (в студии могли добавить допы). Каждая запись — максимум в одной паре. Пара считается одной покупкой с суммой и датой терминала (реальные деньги через Hyp) и видна в отчёте как «N in both». Доплаты (`addon`) за онлайн-запись — новые деньги, не дубль. Терминал недоступен — Wix считается, в отчёте предупреждение «Terminal data unavailable»; неполный результат не кэшируется. Один человек может быть и в `welcome`, и в `lang` — строки по скриптам не складываются.
 
 **Отчёт** `GET /admin/funnel?k=<WA_ADMIN_KEY>&days=7|30|90` (UI на английском; ссылка есть в /admin): по скриптам и версиям sent, clicked, replied, registered (+probable), coins, paid, revenue и конверсии Click/Sent, Reply/Sent, Reg/Sent, Reg/Click, Paid/Reg, Paid/Sent. JSON — `/admin/funnel.json`. Wix недоступен — отчёт строится по sent/clicked/replied с предупреждением.
 
 **Сводка в Telegram** (`FUNNEL_WEEKLY=on`): вс после 10:00 по Израилю, из планировщика сервера (раз в неделю, отметка `kv funnel_weekly_last`): строки по версиям + когорта IG25 + 1–2 вывода (версия лучше/хуже при выборке ≥ 20 на версию; иначе неделя к неделе; < 10 отправок — «мало данных»). Без имён и id контактов.
 
 **Права ключа Wix** (`WIX_API_KEY`) для отчёта: **Read Data Items** (CMS, PromoRedemptions) и **Read Orders** (eCommerce). Без них отчёт показывает «Wix data unavailable: 403…».
+
+**Порядок включения терминала (0.10.1):** в ava-payment-system смёржить и выкатить ветку `claude/internal-sales-api` (без переменной эндпоинт выключен) → сгенерировать токен (`openssl rand -hex 32`) → Railway ava-payment-system: `FUNNEL_READ_TOKEN=<токен>` → проверить `curl -H "Authorization: Bearer <токен>" "https://pay.anivea.com/api/internal/sales?email=<email>"` → деплой ava-whatsapp 0.10.1 (без переменных ничего не меняется) → Railway ava-whatsapp: `PAY_SALES_URL=https://pay.anivea.com/api/internal/sales`, `PAY_SALES_TOKEN=<тот же токен>` → в `/health` `funnel.terminal: on`, в `/admin/funnel` у Paid/Revenue появляется разбивка wix / terminal. Выключить — удалить `PAY_SALES_*` (или `FUNNEL_READ_TOKEN` в терминале).
 
 **Порядок включения:** деплой 0.10.0 (ничего не меняется: учёт идёт в базу, тексты те же) → открыть `/admin/funnel` и проверить, что Wix читается → `FUNNEL_WEEKLY=on` → по «да» Влада `FUNNEL_REDIRECT=on` (в приветствии ссылка станет `ava-whatsapp-production.up.railway.app/go/…`) → новые версии текстов — только после утверждения Владом.
 

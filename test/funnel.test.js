@@ -197,7 +197,8 @@ test('отчёт: ответ в директ, регистрация IG25 по e
   const w = rep.rows.find((x) => x.script === 'welcome' && x.version === 'v1');
   assert.deepEqual({ sent: w.sent, clicked: w.clicked, replied: w.replied, registered: w.registered, probable: w.registeredProbable, coins: w.coins, paid: w.paid, revenue: w.revenue, bookings: w.bookings, gifts: w.gifts },
     { sent: 3, clicked: 1, replied: 2, registered: 1, probable: 1, coins: 2, paid: 1, revenue: 560, bookings: 1, gifts: 1 });
-  assert.deepEqual(rep.cohort, { total: 3, awarded: 2, matched: 2, paid: 2, revenue: 1000 });
+  assert.deepEqual(rep.cohort, { total: 3, awarded: 2, matched: 2, paid: 2, revenue: 1000, paidWix: 2, paidTerminal: 0, revenueWix: 1000, revenueTerminal: 0, dups: 0, bookings: 2, gifts: 1 });
+  assert.equal(rep.terminal, false);
   // HTML
   const html = renderFunnel(rep, { key: 'adm', days: 7 });
   assert.match(html, /<td>welcome<\/td><td>v1<\/td><td>3<\/td>/);
@@ -247,7 +248,7 @@ test('/admin/funnel и /admin/funnel.json — только с ADMIN_KEY', async 
     const j = await (await fetch(`${a.base}/admin/funnel.json?k=adm`)).json();
     assert.equal(j.days, 7); assert.equal(j.rows[0].sent, 1);
     const h = await (await fetch(`${a.base}/health`)).json();
-    assert.deepEqual(h.funnel, { redirect: 'off', weekly: 'off' });
+    assert.deepEqual(h.funnel, { redirect: 'off', weekly: 'off', terminal: 'off' });
   } finally { a.close(); }
 });
 
