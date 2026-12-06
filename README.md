@@ -206,6 +206,14 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 
 Запуск: `WA_AI=draft` минимум 1–2 недели; переход на `on`, когда ≥ 90 % черновиков уходят без правок (смотреть таблицу `drafts`: `reply` против `sent_text`).
 
+## Авто только при 100% уверенности + очередь тикетов (0.11.0)
+
+- Модель в инструменте `decide` возвращает `sure` (true — каждый факт дословно из базы / «Данных из системы», вопрос закрыт целиком). Нет поля — считается `false`.
+- `MC_AI=auto`: клиенту уходит только ответ с `sure=true`, прошедший `guard`. `sure=false` → **тикет**: черновик Владу в Telegram (пометка `TICKET: bot not 100% sure`), отправка в один клик со страницы `/ai/d/<id>`. Передачи (`handoff`) — тоже тикеты, как раньше.
+- `GET /tickets` (без ключа) — только счётчики: `open` (ждут человека, моложе 24 ч), `urgent`, `oldestMin`, `stale` (старше 24 ч — окно Instagram закрыто, из черновика уже не уйдёт), `byChannel`. Ни имён, ни текстов, ни ссылок. Claude проверяет его в начале ответов Владу.
+- Сотрудник отвечает вручную → в ManyChat у контакта нажать **Pause** (Automations), иначе Default Reply продолжит звать бота: ManyChat не передаёт серверу ручные ответы.
+- Включение: `MC_AI=auto` в Railway Variables (ставит Влад). Откат: `MC_AI=draft`.
+
 ## ManyChat: Instagram Direct и Facebook Messenger (0.6.0)
 
 Тот же ИИ-мозг, что у WhatsApp: `server/ai.js`, `knowledge/kb.md`, `knowledge/replies.md`, `guard()`, debounce (`WA_AI_DEBOUNCE_SEC`), черновики в Telegram `/ai/d/<id>`, тишина 12 ч. Свой режим `MC_AI`.

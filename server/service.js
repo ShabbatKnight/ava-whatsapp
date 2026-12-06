@@ -749,12 +749,14 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       return 'handoff';
     }
 
-    // reply
-    if (mode === 'draft' || problem) {
+    // reply. 0.11.0: в авторежиме клиенту уходит только ответ, в котором модель уверена на 100% (sure);
+    // иначе — тикет: черновик Владу в Telegram + очередь /tickets. Тексты сервера (d.rs) не проверяются.
+    const unsure = mode === 'on' && !d.rs && d.sure === false;
+    if (mode === 'draft' || problem || unsure) {
       const id = q.draftAdd.run(phone, iso(), 'draft', JSON.stringify(ids), JSON.stringify(texts), d.reply, JSON.stringify(d), 'pending').lastInsertRowid;
       fset('pending', id);
-      await notify('draft', { ...base, reply: d.reply, link: draftLink(id), note: problem ? `held back: ${problem}` : (d.why === 'lang' ? 'client asked to switch language — welcome repeated' : d.rs ? 'reschedule flow (real Wix slots)' : null) });
-      mark('drafted', d.reply, problem ? `проверка: ${problem}` : (d.why === 'lang' ? 'смена языка: черновик Владу' : d.rs ? 'перенос: черновик Владу' : 'черновик Владу'));
+      await notify('draft', { ...base, reply: d.reply, link: draftLink(id), note: problem ? `held back: ${problem}` : unsure ? 'TICKET: bot not 100% sure — review and send' : (d.why === 'lang' ? 'client asked to switch language — welcome repeated' : d.rs ? 'reschedule flow (real Wix slots)' : null) });
+      mark('drafted', d.reply, problem ? `проверка: ${problem}` : unsure ? 'не уверен на 100%: тикет Владу' : (d.why === 'lang' ? 'смена языка: черновик Владу' : d.rs ? 'перенос: черновик Владу' : 'черновик Владу'));
       return 'drafted';
     }
     const tag = d.why === 'lang' ? 'смена языка' : d.rs ? 'перенос' : null;
@@ -866,6 +868,25 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     if (r.changes > 0 && d && isMcKey(d.phone)) silence(d.phone);
     return { ok: r.changes > 0 };
   }
+  // 0.11.0: очередь тикетов (черновики и передачи, которые ждут человека). Только счётчики, без имён и текстов —
+  // отдаётся публично (GET /tickets), чтобы Claude мог подсвечивать очередь в начале ответов Владу.
+  // «Живые» — моложе 24 ч (окно Instagram: позже ответ из черновика уже не уйдёт), остальное — stale.
+  function ticketSummary() {
+    const rows = q.draftsPending.all();
+    const t = now(); let open = 0; let urgent = 0; let stale = 0; let oldest = null; const byChannel = {};
+    for (const r of rows) {
+      const age = t - Date.parse(r.created_at);
+      if (age > 24 * 3600e3) { stale++; continue; }
+      open++;
+      let dec = {}; try { dec = JSON.parse(r.decision || '{}'); } catch { dec = {}; }
+      if (dec.urgency === 'urgent') urgent++;
+      const ch = isMcKey(r.phone) ? (mcMeta(r.phone).channel || 'instagram') : 'whatsapp';
+      byChannel[ch] = (byChannel[ch] || 0) + 1;
+      if (oldest === null || age > oldest) oldest = age;
+    }
+    return { open, urgent, oldestMin: oldest === null ? null : Math.round(oldest / 60000), stale, byChannel, at: iso() };
+  }
+
   function draftView(id) {
     const d = q.draftGet.get(id);
     if (!d) return null;
@@ -919,7 +940,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   return { enqueue, processDue, planReminder, handleWixReminder, planConfirm, handleWixConfirm, resolveReschedule, reconcile, reconcileDue, handleEvents, handleInbox,
     funnel, funnelReport: (o) => funnel.report(o), funnelClick: (t, o) => funnel.click(t, o),
     processFunnelWeekly: async () => { try { return funnel.weeklyDue() ? await funnel.runWeekly() : null; } catch (e) { log('error', `воронка: сводка: ${e.message}`); return null; } },
-    ai, handleAiBatch, processAiDue, handleMcInbound, handleMcFollow, handleMcStory, handleSpotScan, handleSpotClick, handleSpotRegistered, processSpotDue, processLeadDue: () => lead.processDue(), leadCounts: () => lead.counts(), spotCounts: () => spot.counts(), spotInspect: () => spot.inspect, mcMeta, chatInfo, approveDraft, skipDraft, draftView, checkDraftLink, draftLink, buildContext,
+    ai, handleAiBatch, processAiDue, handleMcInbound, handleMcFollow, handleMcStory, handleSpotScan, handleSpotClick, handleSpotRegistered, processSpotDue, processLeadDue: () => lead.processDue(), leadCounts: () => lead.counts(), spotCounts: () => spot.counts(), spotInspect: () => spot.inspect, mcMeta, chatInfo, approveDraft, skipDraft, draftView, ticketSummary, checkDraftLink, draftLink, buildContext,
     sendText, windowOpen, humanActive, unstop, resetMcContact, stats, log, isStop,
     learnFromEdit, activeRules, revokeRule, listRules, ruleLink, rulesLink, checkRuleLink, checkRulesLink,
     decideReschedule, rescheduleView, checkRescheduleLink };

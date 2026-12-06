@@ -124,6 +124,9 @@ function createApp({ cfg, service, store, provider }) {
     mcSpot: service.spotCounts ? service.spotCounts() : { mode: 'off' },
     funnel: cfg.FUNNEL ? { redirect: cfg.FUNNEL.redirect ? 'on' : 'off', weekly: cfg.FUNNEL.weekly ? 'on' : 'off', terminal: cfg.PAY_SALES && cfg.PAY_SALES.url && cfg.PAY_SALES.token ? 'on' : 'off' } : { redirect: 'off', weekly: 'off', terminal: 'off' }, leadReport: service.leadCounts ? service.leadCounts() : { mode: 'off' }, rescheduleSlots: cfg.RESCHEDULE ? cfg.RESCHEDULE.mode : 'off' }));
 
+  // 0.11.0: очередь тикетов — только счётчики (без имён, текстов и ссылок), поэтому без ключа
+  app.get('/tickets', (req, res) => { res.set('Cache-Control', 'no-store'); res.json(service.ticketSummary ? service.ticketSummary() : { open: 0 }); });
+
   // ---------- вебхук провайдера: сырое тело нужно для подписи ----------
   app.post('/wa/webhook', express.raw({ type: '*/*', limit: '1mb' }), (req, res) => {
     const raw = req.body || Buffer.alloc(0);
