@@ -188,6 +188,7 @@ CREATE TABLE IF NOT EXISTS links (
     draftGet: db.prepare('SELECT * FROM drafts WHERE id=?'),
     draftDone: db.prepare("UPDATE drafts SET status=?, sent_text=?, done_at=? WHERE id=? AND status='pending'"),
     draftsRecent: db.prepare('SELECT * FROM drafts ORDER BY id DESC LIMIT ?'),
+    draftsPending: db.prepare("SELECT id, phone, created_at, kind, decision FROM drafts WHERE status='pending' ORDER BY id"),
 
     seen: db.prepare('INSERT OR IGNORE INTO webhook_seen (id,at) VALUES (?,?)'),
     kvGet: db.prepare('SELECT v FROM kv WHERE k=?'),

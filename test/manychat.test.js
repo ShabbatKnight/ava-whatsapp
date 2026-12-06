@@ -296,3 +296,44 @@ test('eval: кейсы канала mc есть, получают правила
   assert.ok(seen.every((c) => /НЕ WhatsApp/.test(c)));
   assert.ok(seen.some((c) => /Facebook Messenger/.test(c)));
 });
+
+// 0.11.0: авто только при 100% уверенности; иначе тикет (Telegram + очередь /tickets)
+test('0.11.0 auto: sure=false → тикет Владу (черновик), клиенту ничего; sure=true → отправка', async () => {
+  const s = setupMc({ MC_AI: 'auto' }, [
+    { action: 'reply', reply: 'Кажется, красный фон стоит 75 ₪.', sure: false },
+    { action: 'reply', reply: 'Full Body 30 минут — 360 ₪.', sure: true },
+  ]);
+  await inbound(s, { text: 'Красный фон за доплату?' });
+  s.now.add(60e3); await s.service.processAiDue();
+  assert.equal(s.M.calls.length, 0, 'неуверенный ответ клиенту не ушёл');
+  assert.equal(s.N.drafts.length, 1);
+  assert.match(s.N.drafts[0].note, /TICKET/);
+  assert.equal(s.store.q.inboxRecent.all(1)[0].status, 'drafted');
+  await inbound(s, { subscriber_id: '777', text: 'Сколько стоит?' });
+  s.now.add(60e3); await s.service.processAiDue();
+  assert.equal(s.M.calls.length, 1, 'уверенный ответ ушёл сам');
+});
+
+test('0.11.0 ai.normalize: нет поля sure → false (безопасно); "true"/true → true', () => {
+  const { normalize } = require('../server/ai');
+  assert.equal(normalize({ action: 'reply', reply: 'x' }).sure, false);
+  assert.equal(normalize({ action: 'reply', reply: 'x', sure: true }).sure, true);
+  assert.equal(normalize({ action: 'reply', reply: 'x', sure: 'true' }).sure, true);
+});
+
+test('0.11.0 GET /tickets: только счётчики без имён и текстов; старше 24 ч → stale', async () => {
+  const a = await boot({ MC_AI: 'auto' });
+  try {
+    a.A.queue.push({ action: 'handoff', reply: 'Передали, ответим здесь.', urgency: 'urgent', reason: 'complaint' });
+    await inbound(a, { text: 'Жалоба, ужасно!' });
+    a.now.add(60e3); await a.service.processAiDue();
+    let j = await (await fetch(`${a.base}/tickets`)).json();
+    assert.equal(j.open, 1); assert.equal(j.urgent, 1); assert.equal(j.stale, 0);
+    assert.equal(j.byChannel.instagram, 1);
+    const raw = JSON.stringify(j);
+    assert.ok(!/anna|Жалоба|complaint|123456789/i.test(raw), 'никаких персональных данных');
+    a.now.add(25 * 3600e3);
+    j = await (await fetch(`${a.base}/tickets`)).json();
+    assert.equal(j.open, 0); assert.equal(j.stale, 1);
+  } finally { a.close(); }
+});
