@@ -5,7 +5,7 @@ const { KINDS, render, pickLang, langFromName } = require('./templates');
 const T = require('./time');
 const { isNotOnWhatsApp } = require('./providers');
 const crypto2 = require('crypto');
-const { guard } = require('./ai');
+const { guard, markNew } = require('./ai');
 const { isMcKey, mcId, mcRules, CHANNEL_LABEL } = require('./manychat');
 const { createMcCoins, WELCOME, WELCOME_VERSIONS } = require('./mcCoins');
 const { createFunnel } = require('./funnel');
@@ -714,7 +714,11 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     if (!ai || !ai.configured()) { mark('ai_off', null, 'ключ модели не задан'); return 'ai_off'; }
 
     const since = iso(now() - 7 * 24 * 3600e3);
-    const history = q.msgHistory.all(phone, since, 30).reverse().map((m) => ({ dir: m.dir, text: m.text, at: m.at }));
+    // 0.11.1: отвечаем только на новые входящие (после последнего исходящего, из текущей пачки, после паузы > AI_NEW_GAP_HOURS);
+    // всё старое — контекст с пометкой (баг 7.12: в авторежиме бот ответил и на вопрос недельной давности)
+    const batchStartMs = Math.min(...rows.map((r) => Date.parse(r.at)).filter(Number.isFinite)) - 5000;
+    const history = markNew(q.msgHistory.all(phone, since, 30).reverse().map((m) => ({ dir: m.dir, text: m.text, at: m.at })),
+      { batchStartMs: Number.isFinite(batchStartMs) ? batchStartMs : null, gapMs: cfg.AI_NEW_GAP_HOURS * 3600e3 });
     const d = await ai.decide({ history, context });
     if (d.error) {
       log('error', `ИИ: ${d.error}`, { phone });
