@@ -7,9 +7,9 @@ const { isNotOnWhatsApp } = require('./providers');
 const crypto2 = require('crypto');
 const { guard, markNew } = require('./ai');
 const { isMcKey, mcId, mcRules, CHANNEL_LABEL } = require('./manychat');
-const { createMcCoins, WELCOME, WELCOME_VERSIONS } = require('./mcCoins');
+const { createMcCoins, WELCOME, WELCOME_VERSIONS, MINUTES_VERSIONS } = require('./mcCoins');
 const { createFunnel } = require('./funnel');
-const { createPaySales } = require('./paySales');
+const { createPaySales, createPayLinks } = require('./paySales');
 const { batchLangSwitch, LANG_NAME_RU, LANG_VERSIONS } = require('./langSwitch');
 const { createLeadReporter } = require('./leadReport');
 const { createMcSpot, createSpotApi } = require('./mcSpot');
@@ -28,7 +28,7 @@ function isStop(text) {
   return STOP_WORDS.has(t);
 }
 
-function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null, ai = null, manychat = null, learner = null, loyalty = null, spotApi = null, leadFetch = null, paySales = null }) {
+function createService({ cfg, store, provider, wix, now = () => Date.now(), notifier = null, ai = null, manychat = null, learner = null, loyalty = null, spotApi = null, leadFetch = null, paySales = null, payLinks = null }) {
   const { q } = store;
   const iso = (t = now()) => new Date(t).toISOString();
   const allowlist = new Set(cfg.TEST_ALLOWLIST.map((p) => toE164(p)).filter(Boolean));
@@ -413,9 +413,11 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   // 0.10.0: аналитика воронок (версии скриптов, клики /go/, отчёт /admin/funnel, сводка в Telegram) — server/funnel.js
   // 0.10.1: + оплаты терминала pay.anivea.com (PAY_SALES_URL/PAY_SALES_TOKEN; без них — только Wix) — server/paySales.js
   const pay = paySales || createPaySales(cfg.PAY_SALES || {});
-  const funnel = createFunnel({ cfg, q, now, log, wix, notifier, pay });
+  // 0.12.0: личные ссылки бонусных минут (приветствие m1) — терминал
+  const links = payLinks || createPayLinks(cfg.PAY_LINKS || {});
+  const funnel = createFunnel({ cfg, q, now, log, wix, notifier, pay, links });
   const funnelSafe = (fn) => { try { return fn(); } catch (e) { log('error', `воронка: ${e.message}`); return null; } };
-  const coins = createMcCoins({ cfg, q, now, log, notifier, loyalty, mcId, funnel, sendMc: (...a) => sendMc(...a),
+  const coins = createMcCoins({ cfg, q, now, log, notifier, loyalty, mcId, funnel, payLinks: links, sendMc: (...a) => sendMc(...a),
     // сторис гостя Spot (скан за 7 дней) начисляет ava-spot-server по почте гостя
     isSpotGuest: (key) => spot.recentScan(key), spotStory: (mc) => spotStatusApi.story(mc) });
   // воронка A «гость Spot через Instagram» + B3 — server/mcSpot.js
@@ -631,7 +633,10 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     const pref = langPref(key);
     if (pref) lines.push(`Клиент попросил писать на языке: ${LANG_NAME_RU[pref]} — отвечай только на нём, даже если пишет коротко.`);
     // клиент отвечает на приветствие B1: ссылка регистрации с IG25 на всех языках (чтобы повторить предложение на его языке)
-    if (lastOut(key) && lastOut(key).source === 'mc_welcome') {
+    const ml = coins.minutesLink(key);
+    if (lastOut(key) && lastOut(key).source === 'mc_welcome' && ml) {
+      lines.push(`Последнее сообщение студии — приветствие новому подписчику: подарок — бонусные минуты (платит за 15/30/45 минут, снимает 20/40/60), личная ссылка на 3 недели: ${ml.url} . Если клиент ответил на другом языке или без вопроса — повтори это предложение на его языке с этой же ссылкой. Коины IG25 этому клиенту не предлагай.`);
+    } else if (lastOut(key) && lastOut(key).source === 'mc_welcome') {
       lines.push(`Последнее сообщение студии — приветствие новому подписчику (25 AVA Coins за регистрацию по ссылке). Если клиент ответил на другом языке или без вопроса — повтори это предложение на его языке со ссылкой: RU ${coins.followLink('ru')} · EN ${coins.followLink('en')} · HE ${coins.followLink('he')}.`);
     }
     return { text: lines.join('\n'), name: m.firstName || (m.igUsername ? `@${m.igUsername}` : '') };
@@ -693,8 +698,10 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
       if (ls.only && mc && lo && lo.source === 'mc_welcome') {
         // 0.10.0: версия ответа (lang) + версия приветствия, которое получил контакт; ссылка — /go/<token> при FUNNEL_REDIRECT=on.
         // Черновик (MC_AI=draft) учитывается как отправка только после «Send» Влада.
-        let link = coins.followLink(ls.lang); let funnelId = null;
         const wv = funnelSafe(() => funnel.lastVersion(phone, 'welcome')) || 'v1';
+        // 0.12.0: получил m1 — повторяем ту же личную ссылку бонусных минут (новую не создаём)
+        const ml = MINUTES_VERSIONS.has(wv) ? coins.minutesLink(phone) : null;
+        let link = ml ? ml.url : coins.followLink(ls.lang); let funnelId = null;
         const lv = funnelSafe(() => funnel.pickVersion('lang', phone)) || 'v1';
         const rec = funnelSafe(() => funnel.record({ script: 'lang', key: phone, version: lv, lang: ls.lang, target: link, status: 'pending', meta: { welcome: wv } }));
         if (rec) { link = rec.link; funnelId = rec.id; }

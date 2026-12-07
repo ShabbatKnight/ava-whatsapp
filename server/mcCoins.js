@@ -60,7 +60,16 @@ const T = {
 
 // 0.10.0: версии текстов для A/B (server/funnel.js, FUNNEL_VARIANTS). v1 — текущие тексты дословно.
 // Новая версия: добавить ключ (v2…) с теми же языками и сигнатурами, затем дать ей вес в FUNNEL_VARIANTS.
-const WELCOME_VERSIONS = { v1: WELCOME };
+// 0.12.0 — m1: бонусные минуты (решение Влада 7.12.2026, A/B с v1). Ссылка — личная /s/<код> терминала (21 день):
+// платят за 15/30/45 минут, снимают 20/40/60; запись по абонементу — 3 месяца.
+const WELCOME_MINUTES = {
+  he: (link) => `היי! תודה על המעקב אחרי AVA 🤍 מתנה לעוקבים חדשים: משלמים על סשן כרגיל ומצלמים שליש יותר זמן — 20 דקות במקום 15, 40 במקום 30, 60 במקום 45. בוחרים סשן בקישור האישי שלכם (בתוקף 3 שבועות) 👇\n${link}`,
+  en: (link) => `Hi! Thanks for following AVA 🤍 A gift for new followers: pay for a session as usual and get a third more time — 20 minutes instead of 15, 40 instead of 30, 60 instead of 45. Pick your session through your personal link (valid for 3 weeks) 👇\n${link}`,
+  ru: (link) => `Привет! Спасибо, что подписались на AVA 🤍 Подарок новым подписчикам: платите за сессию как обычно, а снимаете на треть дольше — 20 минут вместо 15, 40 вместо 30, 60 вместо 45. Выберите сессию по личной ссылке (действует 3 недели) 👇\n${link}`,
+};
+const WELCOME_VERSIONS = { v1: WELCOME, m1: WELCOME_MINUTES };
+// версии приветствия, где ссылка — личные бонусные минуты из терминала (а не регистрация с IG25)
+const MINUTES_VERSIONS = new Set(['m1']);
 const STORY_VERSIONS = { v1: { thanks: T.storyThanks, awarded: T.storyAwarded, ask: T.storyAsk } };
 const storyTexts = (ver) => STORY_VERSIONS[ver] || STORY_VERSIONS.v1;
 
@@ -69,7 +78,7 @@ const DESCR = { story: 'Instagram story mention' };
 const LANG_BY_PROFILE = { he: 'he', iw: 'he', ru: 'ru', en: 'en' };
 
 // spotStory(mcId) → { ok, awarded, amount, lang, name, reason } (ava-spot-server) или бросает ошибку; isSpotGuest(key) → bool
-function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spotStory = null, isSpotGuest = () => false, funnel = null }) {
+function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spotStory = null, isSpotGuest = () => false, funnel = null, payLinks = null }) {
   const C = cfg.MC.coins;
   const iso = (t = now()) => new Date(t).toISOString();
   const on = () => C.mode === 'on';
@@ -110,11 +119,49 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
     const done = q.coinsFollowByKey.get(key);
     const greeted = Boolean(q.msgHasSource.get(key, 'mc_welcome')) || Boolean((q.kvGet.get(`mcwelcome_suppressed:${key}`) || {}).v);
     if (done || greeted) { log('info', `ManyChat follow: ${done ? 'бонус за подписку уже был' : 'приветствие уже отправлялось'} — не шлём`, { phone: key }); return { welcome: '', skip: true }; }
+    // 0.12.0: версия m1 (бонусные минуты) — ссылка из терминала, ответ асинхронный (Promise). Терминал выключен
+    // (нет PAY_LINKS_SECRET) или не ответил — контакт получает v1 (IG25), в воронке записывается v1.
+    if (funnel && payLinks && payLinks.configured()) {
+      let version = null;
+      try { version = funnel.pickVersion('welcome', key); } catch (e) { log('error', `воронка (welcome): ${e.message}`, { phone: key }); }
+      if (MINUTES_VERSIONS.has(version)) return followMinutes(key, meta, version);
+    }
+    return followCoins(key, meta);
+  }
+
+  async function followMinutes(key, meta, version) {
+    const w0 = welcome(meta, { version });
+    let link;
+    try {
+      link = await payLinks.create({ mcKey: key, ig: meta.igUsername || '', lang: w0.lang });
+    } catch (e) {
+      log('warn', `ManyChat follow: терминал не выдал ссылку минут (${e.message}) — приветствие v1`, { phone: key });
+      tg(`⚠️ New follower ${who(meta, key)}: bonus-minutes link failed (${esc(e.message)}) — sent the IG25 welcome instead.`);
+      return followCoins(key, meta, 'v1');
+    }
+    // проверка «уже приветствовали» могла устареть за время запроса (повторный вызов ManyChat)
+    if (q.msgHasSource.get(key, 'mc_welcome')) return { welcome: '', skip: true };
+    let w = w0;
+    try {
+      const rec = funnel.record({ script: 'welcome', key, version, lang: w0.lang, target: link.url, meta: { linkCode: link.code } });
+      w = welcome(meta, { version, link: rec.link });
+    } catch (e) {
+      log('error', `воронка (welcome m1): ${e.message}`, { phone: key });
+      w = welcome(meta, { version, link: link.url });
+    }
+    q.msgAdd.run(key, iso(), 'out', 'mc_welcome', w.text);
+    q.kvSet.run(`mcminutes:${key}`, JSON.stringify({ code: link.code, url: link.url, at: iso() }));
+    log('info', `ManyChat follow: приветствие m1 (бонусные минуты, ссылка ${link.code}) ${w.detected ? w.lang : 'he+en (язык не определён)'}`, { phone: key });
+    return { welcome: w.text, lang: w.lang, skip: false };
+  }
+
+  function followCoins(key, meta, forceVersion = null) {
     // 0.10.0: версия текста и учёт в воронке; сбой учёта приветствие не ломает (текст как в 0.9.1)
     let w = welcome(meta);
     if (funnel) {
       try {
-        const version = funnel.pickVersion('welcome', key);
+        let version = forceVersion || funnel.pickVersion('welcome', key);
+        if (MINUTES_VERSIONS.has(version)) version = 'v1'; // m1 без терминала — текст v1
         const rec = funnel.record({ script: 'welcome', key, version, lang: w.lang, target: followLink(w.lang) });
         w = welcome(meta, { version, link: rec.link });
       } catch (e) { log('error', `воронка (welcome): ${e.message}`, { phone: key }); }
@@ -123,6 +170,9 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
     log('info', `ManyChat follow: приветствие B1 (${C.followPromo}) ${w.detected ? w.lang : 'he+en (язык не определён)'}`, { phone: key });
     return { welcome: w.text, lang: w.lang, skip: false };
   }
+
+  // личная ссылка бонусных минут, выданная контакту в приветствии m1 (или null)
+  function minutesLink(key) { const v = kvJson(`mcminutes:${key}`); return v && v.url ? v : null; }
 
   // приветствие подавлено (гость Spot) — запоминаем: повторная подписка после 7 дней тоже не получает B1
   function markWelcomeSuppressed(key) { q.kvSet.run(`mcwelcome_suppressed:${key}`, iso()); }
@@ -310,7 +360,7 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
     return awardStory(key, meta, email, nameLang, null, ver);
   }
 
-  return { welcome, onFollow, onInbound, onStory, extractEmail, textLang, signupLink, followLink, markWelcomeSuppressed };
+  return { welcome, onFollow, onInbound, onStory, extractEmail, textLang, signupLink, followLink, markWelcomeSuppressed, minutesLink };
 }
 
-module.exports = { createMcCoins, extractEmail, textLang, scriptLang, WELCOME, WELCOME_OTHER_LINE, T, WELCOME_VERSIONS, STORY_VERSIONS };
+module.exports = { createMcCoins, extractEmail, textLang, scriptLang, WELCOME, WELCOME_MINUTES, WELCOME_OTHER_LINE, T, WELCOME_VERSIONS, STORY_VERSIONS, MINUTES_VERSIONS };

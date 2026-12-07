@@ -77,4 +77,38 @@ function mergeSales(wixOrders = [], termSales = []) {
   return out.sort((a, b) => String(a.date).localeCompare(String(b.date)));
 }
 
-module.exports = { createPaySales, mergeSales, SAME_TIME_MS, IN_PERSON_DAYS };
+// 0.12.0 — личные ссылки бонусных минут (терминал: POST /api/integrations/ig-follow/link | status, заголовок x-ava-secret)
+function createPayLinks({ base = '', secret = '', hours = 504, timeoutMs = 4000 } = {}, fetchImpl = (...a) => fetch(...a)) {
+  const configured = () => Boolean(base && secret);
+  async function post(path, body, ms) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    try {
+      const r = await fetchImpl(`${base}${path}`, { method: 'POST', signal: ctrl.signal,
+        headers: { 'content-type': 'application/json', 'x-ava-secret': secret, Accept: 'application/json' }, body: JSON.stringify(body) });
+      if (!r.ok) throw new Error(`terminal ${r.status}`);
+      return await r.json();
+    } finally { clearTimeout(timer); }
+  }
+  // → { code, url, expiresAt }
+  async function create({ mcKey, ig = '', lang = 'he' }) {
+    if (!configured()) throw new Error('PAY_LINKS_SECRET не задан');
+    const j = await post('/api/integrations/ig-follow/link', { mcKey, ig, lang, hours }, timeoutMs);
+    if (!j || !j.code || !j.url) throw new Error('terminal: пустой ответ');
+    const url = /^https?:\/\//.test(j.url) ? j.url : `${base}${j.url.startsWith('/') ? '' : '/'}${j.url}`;
+    return { code: j.code, url, expiresAt: j.expiresAt || null };
+  }
+  // → { [code]: { opened, claimed, amount, offerId, test, paidAt } | { missing: true } }
+  async function status(codes) {
+    if (!configured() || !codes || !codes.length) return {};
+    const out = {};
+    for (let i = 0; i < codes.length; i += 200) {
+      const j = await post('/api/integrations/ig-follow/status', { codes: codes.slice(i, i + 200) }, Math.max(timeoutMs, 8000));
+      Object.assign(out, (j && j.links) || {});
+    }
+    return out;
+  }
+  return { configured, create, status };
+}
+
+module.exports = { createPaySales, createPayLinks, mergeSales, SAME_TIME_MS, IN_PERSON_DAYS };

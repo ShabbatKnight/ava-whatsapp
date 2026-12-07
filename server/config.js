@@ -160,6 +160,15 @@ function loadConfig(env = process.env) {
     // 0.10.1 — оплаты терминала pay.anivea.com в отчёте воронок (только чтение). Оба пустые — источник выключен (как в 0.10.0).
     // PAY_SALES_URL = https://pay.anivea.com/api/internal/sales; PAY_SALES_TOKEN = FUNNEL_READ_TOKEN терминала (та же строка).
     PAY_SALES: { url: (env.PAY_SALES_URL || '').trim(), token: (env.PAY_SALES_TOKEN || '').trim() },
+    // 0.12.0 — бонусные минуты новому подписчику (версия приветствия m1, A/B через FUNNEL_VARIANTS): личная ссылка /s/<код>
+    // создаётся в терминале в момент подписки. PAY_LINKS_SECRET = AVA_PAY_WEBHOOK_SECRET терминала (та же строка).
+    // Пустой секрет — m1 выключена: контакт получает v1 (IG25).
+    PAY_LINKS: {
+      base: (env.PAY_LINKS_URL || 'https://pay.anivea.com').trim().replace(/\/$/, ''),
+      secret: (env.PAY_LINKS_SECRET || '').trim(),
+      hours: Number(env.PAY_LINKS_HOURS || 504),             // срок ссылки: 21 день (запись по абонементу потом — 3 месяца)
+      timeoutMs: Number(env.PAY_LINKS_TIMEOUT_MS || 4000),   // ManyChat ждёт ответ External Request — терминал не ответил → v1
+    },
 
     PROVIDER: env.WA_PROVIDER || 'telnyx',
     TELNYX: {

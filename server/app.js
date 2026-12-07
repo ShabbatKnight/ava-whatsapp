@@ -178,10 +178,11 @@ function createApp({ cfg, service, store, provider }) {
   };
   app.post('/mc/follow', express.json({ type: () => true, limit: '64kb' }), (req, res) => {
     const m = mcAuth(req, res); if (!m) return;
-    try { res.json(service.handleMcFollow(m)); } catch (e) {
+    // 0.12.0: версия m1 отвечает Promise (ссылка из терминала) — ждём; v1 — как раньше, синхронно
+    Promise.resolve().then(() => service.handleMcFollow(m)).then((r) => res.json(r)).catch((e) => {
       service.log('error', `ManyChat follow: ${e.message}`);
       res.status(500).json({});
-    }
+    });
   });
   app.post('/mc/story', express.json({ type: () => true, limit: '64kb' }), (req, res) => {
     const m = mcAuth(req, res); if (!m) return;
