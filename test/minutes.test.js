@@ -150,3 +150,50 @@ test('HTTP /mc/follow: m1 отвечает текстом со ссылкой (�
     assert.equal(j.welcome, WELCOME_MINUTES.ru('https://pay.test/s/C1')); assert.equal(j.skip, false);
   } finally { srv.close(); }
 });
+
+// ---------- 7.12 (раунд 2): m2 — минуты + коины, A/B/C ----------
+const { WELCOME_COMBO } = require('../server/mcCoins');
+const FOLLOW_M2 = (l) => FOLLOW(l).replace('follow-b1', 'follow-m2');
+
+test('m2: минуты + ниже регистрация с IG25 (utm follow-m2), между абзацами пустая строка', async () => {
+  const s = setup({ FUNNEL_VARIANTS: '{"welcome":{"m2":100}}' });
+  const ru = await follow(s, '60', 'Аня');
+  assert.equal(ru.welcome, WELCOME_COMBO.ru('https://pay.test/s/C1', FOLLOW_M2('ru')));
+  assert.match(ru.welcome, /👇\nhttps:\/\/pay\.test\/s\/C1\n\nА если ещё и зарегистрируетесь на сайте — получите 25 AVA Coins/);
+  const other = await follow(s, '61', 'John');
+  assert.equal(other.welcome, `${WELCOME_COMBO.he('https://pay.test/s/C2', FOLLOW_M2('he'))}\n\n${WELCOME_OTHER_LINE}`);
+  assert.deepEqual(sends(s).map((x) => x.version), ['m2', 'm2']);
+});
+
+test('m2 в отчёте: регистрация IG25 по email считается, оплата — по ссылке; терминал упал → v1', async () => {
+  const s = setup({ FUNNEL_VARIANTS: '{"welcome":{"m2":100}}' });
+  await follow(s, '70', 'Аня');
+  s.now.add(60e3);
+  await say(s, '70', 'Аня', 'моя почта anya@mail.com');
+  s.T.status.C1 = { opened: true, claimed: true, amount: 335, offerId: 'comfortable-40', test: false };
+  const rep = await s.service.funnelReport({ days: 7 });
+  const row = rep.rows.find((r) => r.version === 'm2');
+  assert.equal(row.paid, 1); assert.equal(row.revenue, 335); assert.equal(row.opened, 1);
+  const f = setup({ FUNNEL_VARIANTS: '{"welcome":{"m2":100}}' }, { fail: '500' });
+  assert.equal((await follow(f, '71', 'Аня')).welcome, WELCOME.ru(FOLLOW('ru')));
+});
+
+test('A/B/C: v1 / m1 / m2 по трети, контакт стабильно в своей версии', async () => {
+  const s = setup({ FUNNEL_VARIANTS: '{"welcome":{"v1":34,"m1":33,"m2":33}}' });
+  for (let i = 0; i < 300; i++) await follow(s, String(5000 + i), 'Аня');
+  const n = { v1: 0, m1: 0, m2: 0 };
+  for (const r of sends(s)) n[r.version]++;
+  assert.ok(n.v1 > 70 && n.m1 > 70 && n.m2 > 70, JSON.stringify(n));
+  assert.equal(s.T.calls.length, n.m1 + n.m2);
+});
+
+test('смена языка после m2: тот же текст с обеими ссылками на нужном языке', async () => {
+  const s = setup({ MC_AI: 'draft', FUNNEL_VARIANTS: '{"welcome":{"m2":100}}' });
+  await follow(s, '80', 'Alyona');
+  s.now.add(3 * 60e3);
+  await say(s, '80', 'Alyona', 'English please');
+  s.now.add(60e3); await s.service.processAiDue();
+  assert.match(s.N.drafts[0].reply, /pay\.test\/s\/C1/);
+  assert.match(s.N.drafts[0].reply, /utm_campaign=follow-m2/);
+  assert.match(s.N.drafts[0].reply, /25 AVA Coins to pay for part of this session/);
+});

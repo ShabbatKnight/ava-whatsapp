@@ -1131,7 +1131,7 @@ test('Р16-4: при отправке имя, дедлайн и ссылки —
 });
 
 // ---------- 0.8.1: A2r «вы зарегистрированы» + ссылка на галерею (MC_SPOT_CONFIRM) ----------
-const A2R_RE = /^נרשמתם! 🎉[\s\S]*\nYou're in! 🎉 Your photos will appear in the gallery right after you shoot 👇$/;
+const A2R_RE = /^נרשמתם! 🎉[\s\S]*👇\n\nYou're in! 🎉 Your photos will appear in the gallery right after you shoot 👇$/; // 7.12: пустая строка между ивритом и английским
 const a2rSends = (s) => s.MC.sends().filter((b) => /^נרשמתם!/.test(b.data.content.messages[0].text));
 const a2rJobs = (s) => s.store.db.prepare("SELECT * FROM mc_jobs WHERE mc=? AND step='A2r' ORDER BY id").all(ID);
 async function regNow(s, o = {}) { const r = s.service.handleSpotRegistered(reg(o)); if (r.done) await r.done; return r; }

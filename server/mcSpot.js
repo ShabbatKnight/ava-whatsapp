@@ -105,7 +105,7 @@ function spotChainTimes({ regMs, eventDay = null, closesAt = null, optOut = fals
 const A1I = 'תודה שעצרתם בעמדת AVA Spot 🤍 רוצים להכיר אותנו קצת יותר? ככה זה נראה בסטודיו שלנו 👇\n\nThanks for stopping by AVA Spot 🤍 Want to get to know us a little better? Here\'s what our studio looks like 👇';
 // A2r «вы зарегистрированы» (0.8.1, тест Влада 3.12): сразу после формы Spot — ссылка на свою галерею, чтобы старая кнопка A2
 // не возвращала гостя на форму. Оба языка в одном сообщении (как A1/A2), кнопка → galleryUrl этой регистрации (у пары — у каждого своя).
-const A2R = { text: 'נרשמתם! 🎉 התמונות שלכם יופיעו בגלריה מיד אחרי הצילום 👇\nYou\'re in! 🎉 Your photos will appear in the gallery right after you shoot 👇', btn: 'לגלריה שלי 📸' };
+const A2R = { text: 'נרשמתם! 🎉 התמונות שלכם יופיעו בגלריה מיד אחרי הצילום 👇\n\nYou\'re in! 🎉 Your photos will appear in the gallery right after you shoot 👇', btn: 'לגלריה שלי 📸' };
 // ключ регистрации для A2r: токен гостя из galleryUrl (?t=) — один и тот же в уведомлении и в mc-status; иначе — сам адрес
 function regTag(galleryUrl) {
   let t = null;

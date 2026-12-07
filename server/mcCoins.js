@@ -67,9 +67,19 @@ const WELCOME_MINUTES = {
   en: (link) => `Hi! Thanks for following AVA 🤍 A gift for new followers: pay for a session as usual and get a third more time — 20 minutes instead of 15, 40 instead of 30, 60 instead of 45. Pick your session through your personal link (valid for 3 weeks) 👇\n${link}`,
   ru: (link) => `Привет! Спасибо, что подписались на AVA 🤍 Подарок новым подписчикам: платите за сессию как обычно, а снимаете на треть дольше — 20 минут вместо 15, 40 вместо 30, 60 вместо 45. Выберите сессию по личной ссылке (действует 3 недели) 👇\n${link}`,
 };
-const WELCOME_VERSIONS = { v1: WELCOME, m1: WELCOME_MINUTES };
+// m2 — минуты + коины (идея Влада 7.12.2026): то же предложение минут, а ниже — регистрация с IG25:
+// 25 коинов можно потратить на эту же сессию (на странице оплаты бонуса есть галочка «оплатить коинами»).
+// Вторая ссылка — регистрация (followLink с utm_campaign=follow-m2); первая — личная ссылка минут.
+const WELCOME_COMBO = {
+  he: (link, signup) => `${WELCOME_MINUTES.he(link)}\n\nואם תירשמו גם באתר — תקבלו 25 AVA Coins ותוכלו לשלם בהם על חלק מהסשן הזה 👇\n${signup}`,
+  en: (link, signup) => `${WELCOME_MINUTES.en(link)}\n\nAnd if you also sign up on our website, you'll get 25 AVA Coins to pay for part of this session 👇\n${signup}`,
+  ru: (link, signup) => `${WELCOME_MINUTES.ru(link)}\n\nА если ещё и зарегистрируетесь на сайте — получите 25 AVA Coins и сможете оплатить ими часть этой сессии 👇\n${signup}`,
+};
+const WELCOME_VERSIONS = { v1: WELCOME, m1: WELCOME_MINUTES, m2: WELCOME_COMBO };
 // версии приветствия, где ссылка — личные бонусные минуты из терминала (а не регистрация с IG25)
-const MINUTES_VERSIONS = new Set(['m1']);
+const MINUTES_VERSIONS = new Set(['m1', 'm2']);
+// версии, где вместе с минутами предлагается и регистрация с IG25 (в отчёте считаются и регистрации)
+const COMBO_VERSIONS = new Set(['m2']);
 const STORY_VERSIONS = { v1: { thanks: T.storyThanks, awarded: T.storyAwarded, ask: T.storyAsk } };
 const storyTexts = (ver) => STORY_VERSIONS[ver] || STORY_VERSIONS.v1;
 
@@ -85,7 +95,7 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
   const langPath = (l) => (l === 'en' ? '' : `/${l}`);
   const signupLink = (l) => `${cfg.SITE_URL}${langPath(l)}${C.signupPath}`;
   // B1: регистрация с кодом IG25 и меткой источника (атрибуция — по utm и коду в PromoRedemptions)
-  const followLink = (l) => `${signupLink(l)}?promo=${encodeURIComponent(C.followPromo)}&utm_source=instagram&utm_medium=instagram&utm_campaign=follow-b1`;
+  const followLink = (l, campaign = 'follow-b1') => `${signupLink(l)}?promo=${encodeURIComponent(C.followPromo)}&utm_source=instagram&utm_medium=instagram&utm_campaign=${campaign}`;
 
   const kvJson = (k) => { try { return JSON.parse((q.kvGet.get(k) || {}).v || 'null'); } catch { return null; } };
   const getPending = (key) => {
@@ -110,7 +120,7 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
     const lang = scriptLang(`${meta.firstName || ''} ${meta.lastName || ''} ${meta.igUsername || ''}`);
     const l = lang || 'he';
     const W = WELCOME_VERSIONS[version] || WELCOME;
-    const base = W[l](link || followLink(l));
+    const base = W[l](link || followLink(l), followLink(l, `follow-${WELCOME_VERSIONS[version] ? version : 'v1'}`));
     return { lang: l, detected: Boolean(lang), version: WELCOME_VERSIONS[version] ? version : 'v1', text: lang ? base : `${base}\n\n${WELCOME_OTHER_LINE}` };
   }
 
@@ -151,7 +161,7 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
     }
     q.msgAdd.run(key, iso(), 'out', 'mc_welcome', w.text);
     q.kvSet.run(`mcminutes:${key}`, JSON.stringify({ code: link.code, url: link.url, at: iso() }));
-    log('info', `ManyChat follow: приветствие m1 (бонусные минуты, ссылка ${link.code}) ${w.detected ? w.lang : 'he+en (язык не определён)'}`, { phone: key });
+    log('info', `ManyChat follow: приветствие ${version} (бонусные минуты${COMBO_VERSIONS.has(version) ? ' + IG25' : ''}, ссылка ${link.code}) ${w.detected ? w.lang : 'he+en (язык не определён)'}`, { phone: key });
     return { welcome: w.text, lang: w.lang, skip: false };
   }
 
@@ -363,4 +373,4 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
   return { welcome, onFollow, onInbound, onStory, extractEmail, textLang, signupLink, followLink, markWelcomeSuppressed, minutesLink };
 }
 
-module.exports = { createMcCoins, extractEmail, textLang, scriptLang, WELCOME, WELCOME_MINUTES, WELCOME_OTHER_LINE, T, WELCOME_VERSIONS, STORY_VERSIONS, MINUTES_VERSIONS };
+module.exports = { createMcCoins, extractEmail, textLang, scriptLang, WELCOME, WELCOME_MINUTES, WELCOME_COMBO, WELCOME_OTHER_LINE, T, WELCOME_VERSIONS, STORY_VERSIONS, MINUTES_VERSIONS, COMBO_VERSIONS };

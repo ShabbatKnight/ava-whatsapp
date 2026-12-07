@@ -7,7 +7,7 @@ const { isNotOnWhatsApp } = require('./providers');
 const crypto2 = require('crypto');
 const { guard, markNew } = require('./ai');
 const { isMcKey, mcId, mcRules, CHANNEL_LABEL } = require('./manychat');
-const { createMcCoins, WELCOME, WELCOME_VERSIONS, MINUTES_VERSIONS } = require('./mcCoins');
+const { createMcCoins, WELCOME, WELCOME_VERSIONS, MINUTES_VERSIONS, COMBO_VERSIONS } = require('./mcCoins');
 const { createFunnel } = require('./funnel');
 const { createPaySales, createPayLinks } = require('./paySales');
 const { batchLangSwitch, LANG_NAME_RU, LANG_VERSIONS } = require('./langSwitch');
@@ -635,7 +635,9 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     // клиент отвечает на приветствие B1: ссылка регистрации с IG25 на всех языках (чтобы повторить предложение на его языке)
     const ml = coins.minutesLink(key);
     if (lastOut(key) && lastOut(key).source === 'mc_welcome' && ml) {
-      lines.push(`Последнее сообщение студии — приветствие новому подписчику: подарок — бонусные минуты (платит за 15/30/45 минут, снимает 20/40/60), личная ссылка на 3 недели: ${ml.url} . Если клиент ответил на другом языке или без вопроса — повтори это предложение на его языке с этой же ссылкой. Коины IG25 этому клиенту не предлагай.`);
+      const wv = funnelSafe(() => funnel.lastVersion(key, 'welcome')) || 'm1';
+      const combo = COMBO_VERSIONS.has(wv);
+      lines.push(`Последнее сообщение студии — приветствие новому подписчику: подарок — бонусные минуты (платит за 15/30/45 минут, снимает 20/40/60), личная ссылка на 3 недели: ${ml.url} .${combo ? ` Плюс регистрация на сайте даёт 25 AVA Coins, ими можно оплатить часть этой сессии: RU ${coins.followLink('ru', 'follow-m2')} · EN ${coins.followLink('en', 'follow-m2')} · HE ${coins.followLink('he', 'follow-m2')}.` : ' Коины IG25 этому клиенту не предлагай.'} Если клиент ответил на другом языке или без вопроса — повтори это предложение на его языке с этими же ссылками.`);
     } else if (lastOut(key) && lastOut(key).source === 'mc_welcome') {
       lines.push(`Последнее сообщение студии — приветствие новому подписчику (25 AVA Coins за регистрацию по ссылке). Если клиент ответил на другом языке или без вопроса — повтори это предложение на его языке со ссылкой: RU ${coins.followLink('ru')} · EN ${coins.followLink('en')} · HE ${coins.followLink('he')}.`);
     }
@@ -705,7 +707,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
         const lv = funnelSafe(() => funnel.pickVersion('lang', phone)) || 'v1';
         const rec = funnelSafe(() => funnel.record({ script: 'lang', key: phone, version: lv, lang: ls.lang, target: link, status: 'pending', meta: { welcome: wv } }));
         if (rec) { link = rec.link; funnelId = rec.id; }
-        const reply = (LANG_VERSIONS[lv] || LANG_VERSIONS.v1)(ls.lang, (WELCOME_VERSIONS[wv] || WELCOME)[ls.lang](link));
+        const reply = (LANG_VERSIONS[lv] || LANG_VERSIONS.v1)(ls.lang, (WELCOME_VERSIONS[wv] || WELCOME)[ls.lang](link, coins.followLink(ls.lang, `follow-${WELCOME_VERSIONS[wv] ? wv : 'v1'}`)));
         return applyDecision(phone, { action: 'reply', reply, lang: ls.lang, urgency: 'normal', reason: '', rs: true, why: 'lang', funnelId }, { ids, texts, base, mode, mark, mc });
       }
     }
