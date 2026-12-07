@@ -1455,3 +1455,82 @@ test('resetMcContact (админка): тестовый контакт снов�
   assert.equal(s.service.resetMcContact(ID).welcome, 1, 'сброс убирает и отправленное приветствие');
   assert.equal(s.service.resetMcContact('abc').ok, false);
 });
+
+// ---------- 0.11.2: цикл «not allowed now → пересчёт на now+1m» (гость mc:402612271, 7.12) ----------
+// Планировщик processDue работает не в начале минуты (09:35:24). Раньше allowed() ставил lo = now(), norm() округлял начало
+// вверх до 09:36 → allowedNow ложь → пересчёт на 09:36 → в 09:36:15 то же самое, бесконечно.
+const evs = (s, re) => s.store.db.prepare('SELECT msg FROM events ORDER BY id').all().map((e) => e.msg).filter((x) => re.test(x));
+
+test('0.11.2: A3 в середине минуты (16:30:24) уходит сразу, без пересчёта', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z');
+  await at(s, '2026-12-06T16:30:24.392Z');
+  assert.equal(job(s, 'A3').status, 'sent');
+  assert.equal(evs(s, /A3: not allowed now/).length, 0, 'нет «not allowed now»');
+});
+
+test('0.11.2: A3 «next day» (регистрация вчера вечером) в 11:35:24 следующего дня — отправлено, не крутится', async () => {
+  const s = setup({}, '2026-12-06T17:40:00Z');
+  await visitAt(s, '2026-12-06T17:40:00Z', '2026-12-06T17:41:00Z', '2026-12-06T17:45:00Z'); // вс 19:45, правило 3 → после 20:11 → A3 на пн
+  assert.equal(job(s, 'A3').status, 'scheduled'); assert.match(job(s, 'A3').reason, /next day/);
+  const due = Date.parse(job(s, 'A3').send_at);
+  await at(s, new Date(due + 24.392e3).toISOString());
+  assert.equal(job(s, 'A3').status, 'sent');
+  assert.equal(evs(s, /A3: not allowed now/).length, 0);
+});
+
+test('0.11.2: A1i в середине минуты уходит сразу (тот же цикл был у mc:629045687 6.12 до 20:00 → skipped)', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  s.service.handleSpotScan(m());
+  assert.equal(job(s, 'A1i').send_at, '2026-12-06T10:00:00.000Z');
+  await at(s, '2026-12-06T10:00:30.648Z');
+  assert.equal(job(s, 'A1i').status, 'sent');
+  assert.equal(evs(s, /A1i: not allowed now/).length, 0);
+});
+
+test('0.11.2: защита — 3 пересчёта подряд «почти на сейчас» по одной причине → skipped с причиной, одна строка', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z');
+  // искусственно рассинхронизируем проверку и планирование: при проверке «сейчас» есть наше исходящее (правило 4),
+  // при планировании — нет (как было с округлением). Вызовы чередуются: проверка, план, проверка, план…
+  const orig = s.store.q.msgOutSince; let k = 0;
+  s.store.q.msgOutSince = { all: (...a) => (k++ % 2 === 0 ? [{ at: new Date(s.now()).toISOString(), source: 'ai' }] : orig.all(...a)) };
+  const t0 = Date.parse('2026-12-06T14:00:10Z');
+  for (let i = 0; i < 6; i++) await at(s, new Date(t0 + i * 60e3).toISOString());
+  const a3 = job(s, 'A3');
+  assert.equal(a3.status, 'skipped');
+  assert.match(a3.reason, /replan loop guard: 3× «not allowed now \(five rules\)»/);
+  assert.equal(evs(s, /A3: replan loop guard/).length, 1, 'одна строка про остановку');
+  assert.equal(evs(s, /A3: not allowed now/).length, 2, 'два обычных пересчёта до остановки');
+  assert.equal(evs(s, /^A3: на /).length, 1, 'пересчёт не дублирует строку «A3: на …» (только исходное планирование)');
+  assert.equal(s.MC.sends().filter((b) => /A3|24/.test(JSON.stringify(b))).length, 0);
+});
+
+test('0.11.2: пересчёт на реальное позднее время (правило 3) счётчик не накручивает и сбрасывает', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z'); // A3 16:00
+  // гость пишет за минуту до A3, но last_at не обновился (сообщение видно только в mcLastIn) → при запуске правило 3 блокирует,
+  // пересчёт ставит на сообщение + 30 мин — это не «почти сейчас», счётчика нет
+  const origLi = s.store.q.mcLastIn;
+  s.store.q.mcLastIn = { get: () => ({ at: '2026-12-06T13:59:00.000Z' }) };
+  await at(s, '2026-12-06T14:00:12Z');
+  const a3 = job(s, 'A3');
+  assert.equal(a3.status, 'scheduled'); assert.equal(a3.send_at, '2026-12-06T14:29:00.000Z');
+  assert.equal(JSON.parse(a3.meta || '{}').replan, undefined);
+  s.store.q.mcLastIn = origLi;
+  await at(s, '2026-12-06T14:29:40Z');
+  assert.equal(job(s, 'A3').status, 'sent');
+});
+
+test('0.11.2: окно Instagram 24 ч закрыто к моменту A3 — skipped одной записью, без пересчётов', async () => {
+  const s = setup({}, '2026-12-06T09:00:00Z');
+  await visitAt(s, '2026-12-06T09:54:00Z', '2026-12-06T09:55:00Z', '2026-12-06T10:00:00Z');
+  // сервис простоял до следующего дня после закрытия окна (последнее действие 09:55 + 24 ч)
+  s.store.db.prepare("UPDATE mc_jobs SET send_at='2026-12-07T09:58:00.000Z' WHERE step='A3'").run();
+  await at(s, '2026-12-07T10:00:05Z');
+  const a3 = job(s, 'A3');
+  assert.equal(a3.status, 'skipped'); assert.match(a3.reason, /24 h window closed/);
+  assert.equal(evs(s, /A3: not allowed now/).length, 0);
+  await at(s, '2026-12-07T10:01:05Z');
+  assert.equal(evs(s, /^A3: skipped/).length, 1, 'одна строка');
+});
