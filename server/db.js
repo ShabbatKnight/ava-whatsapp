@@ -266,6 +266,7 @@ CREATE TABLE IF NOT EXISTS links (
     jobClaim: db.prepare("UPDATE mc_jobs SET status='sending', updated_at=? WHERE id=? AND status='scheduled' AND send_at<=?"),
     jobDone: db.prepare('UPDATE mc_jobs SET status=?, reason=?, variant=COALESCE(?,variant), sent_at=COALESCE(?,sent_at), updated_at=? WHERE id=?'),
     jobRetry: db.prepare("UPDATE mc_jobs SET status='scheduled', send_at=?, reason=?, updated_at=? WHERE id=? AND status='sending'"),
+    jobMeta: db.prepare('UPDATE mc_jobs SET meta=?, updated_at=? WHERE id=?'), // 0.11.2: счётчик пересчётов (защита от цикла)
     jobCancel: db.prepare("UPDATE mc_jobs SET status='cancelled', reason=?, updated_at=? WHERE key=? AND status IN ('scheduled','skipped')"),
     // все задания контакта (правило 4 — другие сообщения этому человеку)
     jobsByMc: db.prepare('SELECT * FROM mc_jobs WHERE mc=?'),

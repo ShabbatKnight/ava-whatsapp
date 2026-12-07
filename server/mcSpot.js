@@ -353,7 +353,9 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
     if (!row.last_at) return [];
     const li = q.mcLastIn.get(mcKey(row.mc)); // сообщение гостя (на случай, если last_at не обновился)
     const last = Math.max(Date.parse(row.last_at), li ? Date.parse(li.at) || 0 : 0);
-    let lo = Math.max(now(), last + GAP, o.loMs || 0);
+    // «не раньше сейчас» — с точностью до минуты (floor): интервалы норм. до целых минут (ceil начала), и при now() = 09:35:24
+    // начало 09:36 > now → allowedNow() ложь, а пересчёт ставит на 09:36 — бесконечный цикл (0.11.2, гость mc:402612271 7.12)
+    let lo = Math.max(floorMin(now()), last + GAP, o.loMs || 0);
     let hi = Math.min(winEnd(row.last_at), o.hiMs == null ? Infinity : o.hiMs);
     const [start, end] = range(step === 'A1i' ? S.visitHours : S.hours);
     let days;
@@ -377,7 +379,8 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
   const dayOnly = (ivs, d) => clip(ivs, at(d, 0), at(T.addDays(d, 1), 0) - MIN);
   const NO_SLOT = 'no allowed time (hours / 24 h window / 30 min after guest / 30 min to other messages / A3 and A4 on different days)';
 
-  // поставить / перепланировать; onlyNew — не трогать уже существующий
+  // поставить / перепланировать; onlyNew — не трогать уже существующий. muted — пересчёт из runJob пишет в лог одну свою строку
+  let muted = false;
   function plan(key, mc, step, desiredMs, res, { onlyNew = false } = {}) {
     const status = res.at != null ? 'scheduled' : 'skipped';
     const sendAt = res.at != null ? iso(res.at) : null;
@@ -389,7 +392,7 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
       if (!ex || !['scheduled', 'skipped'].includes(ex.status)) return ex;
       q.jobPlan.run(status, sendAt, iso(desiredMs), reason, null, iso(), ex.id);
     }
-    log('info', status === 'scheduled' ? `${step}: на ${sendAt} (${reason})` : `${step}: пропуск — ${reason}`, ctx(mc));
+    if (!muted) log('info', status === 'scheduled' ? `${step}: на ${sendAt} (${reason})` : `${step}: пропуск — ${reason}`, ctx(mc));
     return q.jobGet.get(key);
   }
   const cancelKey = (key, step, mc, why) => { if (q.jobCancel.run(why, iso(), key).changes) log('info', `${step}: отменено — ${why}`, ctx(mc)); };
@@ -693,13 +696,31 @@ function createMcSpot({ cfg, q, now, log, notifier, spotApi, send, humanActive, 
 
     // сейчас не разрешено пятью правилами → новый слот той же процедурой (A1i — вперёд в день визита)
     const toScheduled = (why) => q.jobRetry.run(j.send_at, why.slice(0, 300), iso(), j.id);
+    // Защита от цикла (0.11.2): пересчёт по той же причине снова поставил «почти сейчас» (≤ now + 2 мин) — счётчик в meta.replan;
+    // после S.replanMax таких пересчётов подряд — skipped с причиной (одна строка в логе), а не новый круг каждую минуту.
     const replan = (why, loMs = 0) => {
+      const m0 = (() => { try { return JSON.parse(j.meta || 'null') || {}; } catch { return {}; } })();
+      const prev = m0.replan && m0.replan.why === why ? m0.replan.n : 0;
       toScheduled(why);
       const r = q.spotGet.get(j.mc);
       let nj;
-      if (j.step === 'A3') nj = planA3(r, { loMs });
-      else if (j.step === 'A4') nj = planA4(r);
-      else nj = planA1i(r, { onlyNew: false });
+      muted = true;
+      try {
+        if (j.step === 'A3') nj = planA3(r, { loMs });
+        else if (j.step === 'A4') nj = planA4(r);
+        else nj = planA1i(r, { onlyNew: false });
+      } finally { muted = false; }
+      if (nj && nj.status === 'scheduled') {
+        const soon = Date.parse(nj.send_at) <= now() + 2 * MIN;
+        const n = soon ? prev + 1 : 0;
+        if (n >= S.replanMax) {
+          const reason = `replan loop guard: ${n}× «${why}» → ${nj.send_at} — skipped`;
+          q.jobDone.run('skipped', reason.slice(0, 300), null, null, iso(), nj.id);
+          log('warn', `${j.step}: ${reason}`, ctx(j.mc));
+          return 'skipped';
+        }
+        q.jobMeta.run(JSON.stringify({ ...m0, replan: n ? { why, n } : undefined }), iso(), nj.id);
+      }
       log('info', `${j.step}: ${why} — пересчёт → ${nj ? `${nj.status} ${nj.send_at || nj.reason}` : 'нет'}`, ctx(j.mc));
       return nj && nj.status === 'scheduled' ? 'deferred' : 'skipped';
     };

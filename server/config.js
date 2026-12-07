@@ -133,6 +133,7 @@ function loadConfig(env = process.env) {
         chainShabbat: String(env.MC_SPOT_CHAIN_SHABBAT || 'off').toLowerCase() === 'on', // 4) оценка писем Spot: учитывать шаббат (у Spot SPOT_CHAIN_SHABBAT=off)
         chainBatchMin: Number(env.MC_SPOT_CHAIN_BATCH_MIN || 15),  // 4) письма цепочки Spot уходят пачками — запас 15 мин
         igDays: Number(env.MC_SPOT_IG_DAYS || 7),                  // spot_ig: подавление приветствия /mc/follow
+        replanMax: Math.max(1, Number(env.MC_SPOT_REPLAN_MAX || 3)), // 0.11.2: столько пересчётов подряд «почти на сейчас» по одной причине → skipped
         statusRetryMin: Number(env.MC_SPOT_STATUS_RETRY_MIN || 10), // mc-status не ответил — повтор через N мин (пока открыто окно)
         repliedWindowHours: Number(env.MC_SPOT_REPLIED_HOURS || 24), // repliedA4: сообщение гостя в течение N ч после отправки A4/A4g
       },
