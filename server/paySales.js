@@ -78,7 +78,7 @@ function mergeSales(wixOrders = [], termSales = []) {
 }
 
 // 0.12.0 — личные ссылки бонусных минут (терминал: POST /api/integrations/ig-follow/link | status, заголовок x-ava-secret)
-function createPayLinks({ base = '', secret = '', hours = 504, timeoutMs = 4000 } = {}, fetchImpl = (...a) => fetch(...a)) {
+function createPayLinks({ base = '', secret = '', hours = 24, timeoutMs = 4000 } = {}, fetchImpl = (...a) => fetch(...a)) {
   const configured = () => Boolean(base && secret);
   async function post(path, body, ms) {
     const ctrl = new AbortController();

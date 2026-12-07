@@ -54,15 +54,15 @@ test('m1: личная ссылка из терминала в приветст�
   const s = setup();
   const ru = await follow(s, '1', 'Аня');
   assert.deepEqual(ru, { welcome: WELCOME_MINUTES.ru('https://pay.test/s/C1'), lang: 'ru', skip: false });
-  assert.match(ru.welcome, /20 минут вместо 15, 40 вместо 30, 60 вместо 45/);
+  assert.match(ru.welcome, /20 минут вместо 15, 40 вместо 30, 60 вместо 45\.\n\nПредложение действует 24 часа: оплатите сейчас, а дату выберете, когда удобно, — в течение 3 месяцев 👇\n/);
   const he = await follow(s, '2', 'דנה');
   assert.equal(he.welcome, WELCOME_MINUTES.he('https://pay.test/s/C2'));
   const other = await follow(s, '3', 'John');
   assert.equal(other.welcome, `${WELCOME_MINUTES.he('https://pay.test/s/C3')}\n\n${WELCOME_OTHER_LINE}`, 'язык не определён — иврит + строка EN');
   assert.deepEqual(s.T.calls.map((c) => [c.url, c.body.mcKey, c.body.lang, c.body.ig, c.body.hours, c.secret]), [
-    ['https://pay.test/api/integrations/ig-follow/link', 'mc:1', 'ru', 'u1', 504, 'link-sec'],
-    ['https://pay.test/api/integrations/ig-follow/link', 'mc:2', 'he', 'u2', 504, 'link-sec'],
-    ['https://pay.test/api/integrations/ig-follow/link', 'mc:3', 'he', 'u3', 504, 'link-sec'],
+    ['https://pay.test/api/integrations/ig-follow/link', 'mc:1', 'ru', 'u1', 24, 'link-sec'],
+    ['https://pay.test/api/integrations/ig-follow/link', 'mc:2', 'he', 'u2', 24, 'link-sec'],
+    ['https://pay.test/api/integrations/ig-follow/link', 'mc:3', 'he', 'u3', 24, 'link-sec'],
   ]);
   const r = sends(s);
   assert.deepEqual(r.map((x) => [x.script, x.version, x.target, JSON.parse(x.meta).linkCode]), [

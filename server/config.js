@@ -166,7 +166,7 @@ function loadConfig(env = process.env) {
     PAY_LINKS: {
       base: (env.PAY_LINKS_URL || 'https://pay.anivea.com').trim().replace(/\/$/, ''),
       secret: (env.PAY_LINKS_SECRET || '').trim(),
-      hours: Number(env.PAY_LINKS_HOURS || 504),             // срок ссылки: 21 день (запись по абонементу потом — 3 месяца)
+      hours: Number(env.PAY_LINKS_HOURS || 24),              // срок предложения: 24 часа (решение Влада 7.12); запись по абонементу — 3 месяца
       timeoutMs: Number(env.PAY_LINKS_TIMEOUT_MS || 4000),   // ManyChat ждёт ответ External Request — терминал не ответил → v1
     },
 
