@@ -10,7 +10,8 @@ const REPLIES_PATH = path.join(__dirname, '..', 'knowledge', 'replies.md');
 const SYSTEM_RULES = `Ты — ассистент студии AVA в переписке с клиентами: WhatsApp, Instagram Direct или Facebook Messenger (канал — в «Данных из системы»; по умолчанию WhatsApp; правила канала оттуда обязательны). Отвечаешь клиентам от имени студии по базе знаний ниже.
 
 Порядок:
-1. Прочитай всю переписку. Ответь на последние сообщения клиента (их может быть несколько подряд) — на все ясные вопросы сразу; недостающее уточни одним вопросом.
+1. Прочитай всю переписку, но отвечай ТОЛЬКО на новые сообщения клиента — они в конце, под пометкой «[НОВОЕ …]» (если пометок нет — последние сообщения клиента после последнего ответа студии; их может быть несколько подряд). На все ясные вопросы в новых сообщениях — сразу; недостающее уточни одним вопросом.
+   Всё, что выше новых сообщений (включая «[Старые сообщения клиента …]»), — только контекст: не отвечай на старые вопросы и не повторяй ответы на вопросы, на которые уже ответили — студия или человек вне этой переписки (ответы сотрудников из приложения сюда могут не попадать). Старый вопрос без видимого ответа тоже не поднимай. Исключение — клиент спросил это снова в новом сообщении (тогда отвечай) или новое сообщение без старого непонятно (используй старое только как контекст).
 2. Решение (action):
    - "reply" — вопрос закрывается базой знаний и «Данными из системы»;
    - "handoff" — случай из раздела «Всегда передавать Владу», нет ответа в базе, клиент недоволен, деньги, просьба позвать человека, или ты не уверен;
@@ -97,14 +98,70 @@ function normalize(o) {
   };
 }
 
-// Переписка → сообщения для модели. history: [{dir:'in'|'out', text, at}] по времени.
+// Какие входящие — новые (на них отвечаем), а какие — только контекст (0.11.1, баг 7.12: бот ответил на вопрос
+// недельной давности вместе с новым). Новые = входящие после последнего исходящего сообщения студии (любого: ИИ,
+// ответ Влада через бота, эхо из приложения WhatsApp, шаблон, приветствие), не раньше начала текущей пачки
+// (batchStartMs; всё, что уже обрабатывалось — черновик, передача, «Влад ведёт», — контекст) и после последней
+// паузы > gapMs между входящими (ответы сотрудников из ManyChat серверу не видны — старое считаем отвеченным).
+// Возвращает копию history с полем isNew. Если ничего не подошло — новое последнее входящее.
+function markNew(history, { batchStartMs = null, gapMs = 6 * 3600e3 } = {}) {
+  const h = history.map((x) => ({ ...x, isNew: false }));
+  let lastOut = -1;
+  h.forEach((x, i) => { if (x.dir === 'out') lastOut = i; });
+  const t = (x) => { const v = Date.parse(x.at); return Number.isFinite(v) ? v : null; };
+  let idx = [];
+  for (let i = lastOut + 1; i < h.length; i++) {
+    if (h[i].dir !== 'in') continue;
+    if (batchStartMs != null && t(h[i]) != null && t(h[i]) < batchStartMs) continue;
+    idx.push(i);
+  }
+  for (let k = idx.length - 1; k > 0; k--) {
+    const a = t(h[idx[k - 1]]); const b = t(h[idx[k]]);
+    if (a != null && b != null && b - a > gapMs) { idx = idx.slice(k); break; }
+  }
+  if (!idx.length) {
+    for (let i = h.length - 1; i > lastOut; i--) if (h[i].dir === 'in') { idx = [i]; break; }
+  }
+  for (const i of idx) h[i].isNew = true;
+  return h;
+}
+
+function ago(fromMs, toMs) {
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) return '';
+  const hrs = (toMs - fromMs) / 3600e3;
+  if (hrs < 1) return 'меньше часа назад';
+  if (hrs < 24) return `примерно ${Math.round(hrs)} ч назад`;
+  return `примерно ${Math.round(hrs / 24)} дн. назад`;
+}
+
+// Переписка → сообщения для модели. history: [{dir:'in'|'out', text, at, isNew?}] по времени.
+// Если в истории есть пометки isNew (их ставит markNew), новые входящие идут последними под пометкой «[НОВОЕ …]»,
+// а входящие без ответа перед ними — отдельным блоком «[Старые сообщения клиента …]» (только контекст).
+// Без пометок — прежнее поведение (склейка подряд).
 function toMessages(history) {
   const msgs = [];
-  for (const h of history) {
-    const role = h.dir === 'in' ? 'user' : 'assistant';
-    const text = String(h.text || '').trim() || (h.dir === 'in' ? '[вложение без текста]' : '[сообщение]');
+  const flagged = history.some((h) => h.isNew);
+  const txt = (h) => String(h.text || '').trim() || (h.dir === 'in' ? '[вложение без текста]' : '[сообщение]');
+  const push = (role, text) => {
     if (msgs.length && msgs[msgs.length - 1].role === role) msgs[msgs.length - 1].content += `\n${text}`;
     else msgs.push({ role, content: text });
+  };
+  const firstNew = flagged ? history.findIndex((h) => h.isNew) : -1;
+  const body = flagged ? history.slice(0, firstNew) : history;
+  for (const h of body) push(h.dir === 'in' ? 'user' : 'assistant', txt(h));
+  if (flagged) {
+    const fresh = history.slice(firstNew).filter((h) => h.isNew);
+    const newAt = Date.parse((fresh[0] || {}).at);
+    // хвост из старых входящих без ответа студии — отдельной пометкой в той же реплике клиента
+    const label = msgs.length ? '[НОВОЕ сообщение клиента — ответь только на него; всё выше — контекст]' : '[НОВОЕ сообщение клиента]';
+    const freshText = `${label}\n${fresh.map(txt).join('\n')}`;
+    if (msgs.length && msgs[msgs.length - 1].role === 'user') {
+      const old = [];
+      for (let i = body.length - 1; i >= 0 && body[i].dir === 'in'; i--) old.unshift(body[i]);
+      const when = ago(Date.parse((old[old.length - 1] || {}).at), newAt);
+      const last = msgs[msgs.length - 1];
+      last.content = `[Старые сообщения клиента${when ? ` (${when})` : ''} — только контекст: на них уже ответили или они устарели, НЕ отвечай на них, если клиент не спросил снова]\n${last.content}\n\n${freshText}`;
+    } else msgs.push({ role: 'user', content: freshText });
   }
   while (msgs.length && msgs[0].role !== 'user') msgs.shift(); // API: первое сообщение — от пользователя
   if (msgs.length && msgs[msgs.length - 1].role !== 'user') msgs.push({ role: 'user', content: '[клиент ждёт ответа на сообщения выше]' });
@@ -177,4 +234,4 @@ function guard(reply, { studioDigits = '' } = {}) {
   return null;
 }
 
-module.exports = { createAi, guard, rulesBlock, toMessages, parseJson, normalize, loadKb, SYSTEM_RULES, KB_PATH, REPLIES_PATH };
+module.exports = { createAi, guard, rulesBlock, toMessages, markNew, parseJson, normalize, loadKb, SYSTEM_RULES, KB_PATH, REPLIES_PATH };

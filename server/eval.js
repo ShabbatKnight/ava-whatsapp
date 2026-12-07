@@ -3,7 +3,7 @@
 // Клиентам ничего не отправляет.
 const fs = require('fs');
 const path = require('path');
-const { guard } = require('./ai');
+const { guard, markNew } = require('./ai');
 const { mcRules } = require('./manychat');
 
 const CASES_PATH = path.join(__dirname, '..', 'knowledge', 'eval-cases.json');
@@ -48,7 +48,7 @@ async function runEval(ai, { studioDigits = '', cases = JSON.parse(fs.readFileSy
       ? `${mcRules(c.mcChannel === 'facebook' ? 'Facebook Messenger' : 'Instagram Direct', c.who)}${c.context ? `\n${c.context}` : ''}`
       : (c.context || '').replace('{SOON}', soon) || 'Записей этого номера на ближайшие 4 месяца в системе не найдено (клиент мог записаться с другим номером).';
     const context = `Сейчас: ${now.toISOString().slice(0, 16)} UTC (Израиль +2).\n${body}`;
-    const d = await ai.decide({ history: c.history, context });
+    const d = await ai.decide({ history: markNew(c.history || []), context }); // 0.11.1: как в бою — пометка новых сообщений
     results.push({ id: c.channel === 'mc' ? `[mc] ${c.id}` : c.id, expect: `${c.action}/${c.lang}`, got: d, ...check(c, d, studioDigits) });
   }
   return { total: results.length, passed: results.filter((r) => r.ok).length, results };

@@ -51,6 +51,7 @@ function loadConfig(env = process.env) {
     LEARN: String(env.LEARN_FROM_EDITS || 'on').toLowerCase() !== 'off',
     LEARN_LIMIT: Number(env.LEARN_RULES_LIMIT || 200),      // больше — в промпт идут самые новые N, Владу предупреждение
     AI_DEBOUNCE_SEC: Number(env.WA_AI_DEBOUNCE_SEC || 40),   // ждать тишины после последнего сообщения клиента
+    AI_NEW_GAP_HOURS: Number(env.WA_AI_NEW_GAP_HOURS || 6), // 0.11.1: входящие до паузы длиннее — контекст, не вопросы
     TG_TOKEN: env.TG_BOT_TOKEN || '',
     TG_CHAT_ID: env.TG_CHAT_ID || '129923607',             // личка Влада
     PUBLIC_URL: (env.WA_PUBLIC_URL || 'https://ava-whatsapp-production.up.railway.app').replace(/\/$/, ''),
