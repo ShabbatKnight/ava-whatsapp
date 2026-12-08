@@ -36,6 +36,9 @@ function loadConfig(env = process.env) {
     RECONCILE_AT: env.WA_RECONCILE_AT || '04:50',
     HUMAN_SILENCE_HOURS: Number(env.WA_HUMAN_SILENCE_HOURS || 12),
     NO_SHOW_LABEL: env.WA_NO_SHOW_LABEL || 'custom.ava-no-show-avto-8K8eq',
+    // Услуги Wix Bookings, на брони которых бот AVA не пишет (подтверждение и напоминание).
+    // По умолчанию — аренда студии фотографам TACHANA STUDIO (решение 8.12.2026). Отключить исключения: WA_EXCLUDED_SERVICE_IDS=none.
+    EXCLUDED_SERVICE_IDS: list(env.WA_EXCLUDED_SERVICE_IDS, ['87ed826a-4121-497f-83c7-bf73621ccb5a']),
     // Языковые коды шаблонов у Meta (he, en, ru). Если шаблон EN заведён как en_US — поменять здесь.
     LANG_CODES: json(env.WA_LANG_CODES, { he: 'he', en: 'en', ru: 'ru' }),
     DEFAULT_LANG: env.WA_DEFAULT_LANG || 'he',

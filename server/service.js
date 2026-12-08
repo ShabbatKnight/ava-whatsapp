@@ -206,9 +206,15 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   }
 
   // ---------- напоминание за 24 ч ----------
+  // аренда студии и другие услуги вне AVA: бот AVA по ним не пишет (cfg.EXCLUDED_SERVICE_IDS)
+  function excludedService(b) {
+    return !!(b && b.serviceId && (cfg.EXCLUDED_SERVICE_IDS || []).includes(b.serviceId));
+  }
+
   async function planReminder(b, source) {
     const ctx = { kind: 'reminder', ref: b.id };
     if (!b || !b.id) return { ok: false, status: 'error', reason: 'нет брони' };
+    if (excludedService(b)) { log('info', `пропуск: услуга вне AVA (${b.serviceId}, ${source})`, ctx); return { ok: true, status: 'skipped', reason: 'excluded service' }; }
     if (b.status !== 'CONFIRMED') { log('info', `пропуск: бронь ${b.status} (${source})`, ctx); return { ok: true, status: 'skipped', reason: `booking ${b.status}` }; }
     const start = Date.parse(b.startDate);
     if (!start || start <= now()) { log('info', `пропуск: сессия в прошлом (${source})`, ctx); return { ok: true, status: 'skipped', reason: 'past' }; }
@@ -256,6 +262,7 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
   async function planConfirm(b, source) {
     if (!b || !b.id) return { ok: false, status: 'error', reason: 'нет брони' };
     const ctx = { kind: 'confirm', ref: b.id };
+    if (excludedService(b)) { log('info', `пропуск: услуга вне AVA (${b.serviceId}, ${source})`, ctx); return { ok: true, status: 'skipped', reason: 'excluded service' }; }
     const awaitPay = b.status === 'CREATED' && cfg.MODE !== 'dry';
     if (b.status !== 'CONFIRMED' && !awaitPay) { log('info', `пропуск: бронь ${b.status} (${source})`, ctx); return { ok: true, status: 'skipped', reason: `booking ${b.status}` }; }
     const start = Date.parse(b.startDate);

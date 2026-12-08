@@ -283,3 +283,20 @@ test('шаблоны подтверждения: 3 языка, переменн�
   assert.ok(!Object.keys(TEXTS).some((k) => /soon/.test(k)));
   assert.throws(() => KINDS.confirm.build({ name: 'Dana', start: SUN }, 'en', TZ), /кода ссылки/);
 });
+
+test('аренда TACHANA STUDIO (8.12): бот AVA не шлёт ни подтверждение, ни напоминание', async () => {
+  const RENT = '87ed826a-4121-497f-83c7-bf73621ccb5a';
+  const s = setup({ WA_KINDS: 'reminder,confirm' }, NOW);
+  s.W.booking({ id: ID, startDate: SUN, serviceId: RENT });
+  const c = await s.service.handleWixConfirm(ID);
+  assert.equal(c.status, 'skipped');
+  assert.equal(c.reason, 'excluded service');
+  const r = await s.service.planReminder(s.W.bookings.get(ID), 'test');
+  assert.equal(r.reason, 'excluded service');
+  await s.service.processDue();
+  assert.equal(s.P.sent.length, 0);
+  // WA_EXCLUDED_SERVICE_IDS=none — исключений нет, бронь обрабатывается как раньше
+  const s2 = setup({ WA_KINDS: 'confirm', WA_EXCLUDED_SERVICE_IDS: 'none' }, NOW);
+  s2.W.booking({ id: ID, startDate: SUN, serviceId: RENT });
+  assert.equal((await s2.service.handleWixConfirm(ID)).status, 'scheduled');
+});
