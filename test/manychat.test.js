@@ -152,7 +152,7 @@ test('debounce: несколько сообщений подряд → один 
 });
 
 test('auto: ответ уходит через ManyChat sendContent (v2, type instagram, Bearer); Messenger — без type', async () => {
-  const s = setupMc({ MC_AI: 'auto' }, [{ action: 'reply', reply: 'Мы открыты ежедневно 10:00–20:00.' }, { action: 'reply', reply: 'Hello! 360 ₪.' }]);
+  const s = setupMc({ MC_AI: 'auto' }, [{ action: 'reply', reply: 'Мы открыты ежедневно 10:00–18:00.' }, { action: 'reply', reply: 'Hello! 360 ₪.' }]);
   await inbound(s, { text: 'Во сколько открыты?' });
   s.now.add(60e3); await s.service.processAiDue();
   assert.equal(s.M.calls.length, 1);
@@ -162,7 +162,7 @@ test('auto: ответ уходит через ManyChat sendContent (v2, type in
   assert.equal(c.body.subscriber_id, 123456789);
   assert.equal(c.body.data.version, 'v2');
   assert.equal(c.body.data.content.type, 'instagram');
-  assert.deepEqual(c.body.data.content.messages, [{ type: 'text', text: 'Мы открыты ежедневно 10:00–20:00.' }]);
+  assert.deepEqual(c.body.data.content.messages, [{ type: 'text', text: 'Мы открыты ежедневно 10:00–18:00.' }]);
   assert.equal(c.body.message_tag, undefined, 'без message tag — только в 24-часовом окне');
   assert.equal(s.P.texts.length, 0, 'WhatsApp-провайдер не трогали');
   assert.equal(s.store.q.inboxRecent.all(1)[0].status, 'answered');
