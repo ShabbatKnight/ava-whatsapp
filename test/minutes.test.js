@@ -53,7 +53,10 @@ const sends = (s) => s.store.db.prepare('SELECT * FROM funnel_sends ORDER BY id'
 test('m1: личная ссылка из терминала в приветствии; язык по имени; в воронке welcome.m1 с кодом ссылки', async () => {
   const s = setup();
   const ru = await follow(s, '1', 'Аня');
-  assert.deepEqual(ru, { welcome: WELCOME_MINUTES.ru('https://pay.test/s/C1'), lang: 'ru', skip: false });
+  assert.deepEqual(ru, { welcome: WELCOME_MINUTES.ru('https://pay.test/s/C1'), lang: 'ru', skip: false,
+    body: 'Привет! Спасибо, что подписались на AVA 🤍 Подарок новым подписчикам: платите за сессию как обычно, а снимаете на треть дольше — 20 минут вместо 15, 40 вместо 30, 60 вместо 45.\n\nПредложение действует 24 часа: оплатите сейчас, а дату выберете, когда удобно, — в течение 3 месяцев 👇',
+    btn1: 'Выбрать сессию', url1: 'https://pay.test/s/C1', btn2: '', url2: '' });
+  assert.doesNotMatch(ru.body, /https?:/, 'в тексте для кнопок ссылок нет');
   assert.match(ru.welcome, /20 минут вместо 15, 40 вместо 30, 60 вместо 45\.\n\nПредложение действует 24 часа: оплатите сейчас, а дату выберете, когда удобно, — в течение 3 месяцев 👇\n/);
   const he = await follow(s, '2', 'דנה');
   assert.equal(he.welcome, WELCOME_MINUTES.he('https://pay.test/s/C2'));
