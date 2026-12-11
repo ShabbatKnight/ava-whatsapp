@@ -147,8 +147,12 @@ test('смена языка: «отвечу сам» → skipped; MC_AI=auto →
   follow(s2, '302', 'Alyona');
   await say(s2, '302', 'Alyona', 'Русский язык пожалуйста');
   s2.now.add(60e3); await s2.service.processAiDue();
-  const sent = s2.M.calls.at(-1).body.data.content.messages[0].text;
-  assert.match(sent, /^Конечно! Спасибо, что подписались на AVA .*\nhttps:\/\/wa\.test\/go\/[A-Za-z0-9_-]+$/s);
+  // 0.13.0: ссылка уходит кнопкой, в тексте — «по кнопке ниже» и ни одного адреса
+  const msg = s2.M.calls.at(-1).body.data.content.messages[0];
+  assert.match(msg.text, /^Конечно! Спасибо, что подписались на AVA .*по кнопке ниже.*👇$/s);
+  assert.doesNotMatch(msg.text, /https?:/);
+  assert.equal(msg.buttons.length, 1); assert.equal(msg.buttons[0].caption, 'Получить 25 коинов');
+  assert.match(msg.buttons[0].url, /^https:\/\/wa\.test\/go\/[A-Za-z0-9_-]+$/);
   const l2 = sends(s2).find((x) => x.script === 'lang');
   assert.equal(l2.status, 'sent'); assert.equal(l2.redirect, 1); assert.equal(l2.target, FOLLOW('ru'));
 });

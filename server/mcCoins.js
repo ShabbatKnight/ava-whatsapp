@@ -8,6 +8,7 @@
 // Без MC_COINS=on ничего не начисляется (только уведомление «начислить вручную»).
 const { guidFrom } = require('./loyalty');
 const { esc } = require('./notify');
+const { buttonWording } = require('./mcLinks');
 
 const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}/i;
 const extractEmail = (text) => { const m = String(text || '').match(EMAIL_RE); return m ? m[0].toLowerCase() : null; };
@@ -133,7 +134,7 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
     const urls = [link || followLink(l), followLink(l, `follow-${v}`)];
     const base = W[l](urls[0], urls[1]);
     const tail = lang ? '' : `\n\n${WELCOME_OTHER_LINE}`;
-    const body = `${stripLinks(W[l]('', ''))}${tail}`;
+    const body = `${buttonWording(stripLinks(W[l]('', '')))}${tail}`;
     const caps = WELCOME_BUTTONS[v][l];
     const buttons = caps.map((caption, i) => ({ caption, url: urls[i] }));
     return { lang: l, detected: Boolean(lang), version: v, text: `${base}${tail}`, body, buttons };

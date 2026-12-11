@@ -337,3 +337,37 @@ test('0.11.0 GET /tickets: только счётчики без имён и те
     assert.equal(j.open, 0); assert.equal(j.stale, 1);
   } finally { a.close(); }
 });
+
+// ---------- 0.13.0: правило Влада — длинных ссылок в Direct нет ----------
+test('0.13.0 splitLinks: ссылки → кнопки (≤ 3, подписи ≤ 20), из текста убраны вместе с разделителем; без ссылок — без изменений', () => {
+  const { splitLinks } = require('../server/mcLinks');
+  const r = splitLinks('Записаться можно здесь: https://www.anivea.com/booking-calendar/a?utm_source=ig . Подарочная карта — https://www.anivea.com/gift', 'ru');
+  assert.equal(r.text, 'Записаться можно здесь. Подарочная карта');
+  assert.deepEqual(r.buttons.map((b) => b.caption), ['Записаться', 'Подарочная карта']);
+  assert.equal(r.buttons[0].url, 'https://www.anivea.com/booking-calendar/a?utm_source=ig');
+  const m = splitLinks('Оплатите сейчас по ссылке 👇\nhttps://pay.anivea.com/s/ABC123', 'ru');
+  assert.equal(m.text, 'Оплатите сейчас по кнопке ниже 👇');
+  assert.deepEqual(m.buttons, [{ caption: 'Выбрать сессию', url: 'https://pay.anivea.com/s/ABC123' }]);
+  assert.equal(splitLinks('Get 👇 https://www.anivea.com/account/my-account?promo=IG25&utm_campaign=x', 'en').buttons[0].caption, 'Get 25 AVA Coins');
+  assert.equal(splitLinks('לפרטים https://instagram.com/x', 'he').buttons[0].caption, 'לפתיחת הקישור');
+  const many = splitLinks('a https://a.test/1 b https://a.test/2 c https://a.test/3 d https://a.test/4', 'en');
+  assert.equal(many.buttons.length, 3); assert.deepEqual(many.rest, ['https://a.test/4']);
+  for (const b of many.buttons) assert.ok([...b.caption].length <= 20);
+  assert.deepEqual(splitLinks('Без ссылок, 10:00–18:00.', 'ru'), { text: 'Без ссылок, 10:00–18:00.', buttons: [], rest: [] });
+  assert.equal(splitLinks('http://plain.test ok', 'en').buttons.length, 0, 'http без s — не кнопка');
+});
+
+test('0.13.0 auto: ответ ИИ со ссылкой уходит текстом + URL-кнопкой, адреса в тексте нет; длинный текст — двумя сообщениями', async () => {
+  const long = `${'Мы открыты ежедневно 10:00–18:00. '.repeat(22)}Записаться: https://www.anivea.com/booking-calendar/x?utm_source=ig`;
+  const s = setupMc({ MC_AI: 'auto' }, [{ action: 'reply', reply: 'Записаться можно здесь: https://www.anivea.com/booking-calendar/x?utm_source=ig' }, { action: 'reply', reply: long }]);
+  await inbound(s, { text: 'Как записаться?' });
+  s.now.add(60e3); await s.service.processAiDue();
+  const msg = s.M.calls[0].body.data.content.messages[0];
+  assert.equal(msg.text, 'Записаться можно здесь');
+  assert.deepEqual(msg.buttons, [{ type: 'url', caption: 'Записаться', url: 'https://www.anivea.com/booking-calendar/x?utm_source=ig' }]);
+  await inbound(s, { text: 'А когда открыты?' });
+  s.now.add(60e3); await s.service.processAiDue();
+  const [t1, t2] = s.M.calls.slice(1).map((c) => c.body.data.content.messages[0]);
+  assert.ok(t1.text.length > 640 && !t1.buttons && !/https?:/.test(t1.text));
+  assert.equal(t2.text, '👇'); assert.equal(t2.buttons[0].caption, 'Записаться');
+});

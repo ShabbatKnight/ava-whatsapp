@@ -262,4 +262,8 @@ test('0.13.0: приветствие для кнопок — текст без �
   assert.equal(r.btn1, 'לקבלת 25 AVA Coins');
   assert.match(r.url1, /promo=IG25/);
   assert.equal(r.btn2, ''); assert.equal(r.url2, '');
+  // текст при кнопке: «по кнопке», а не «по ссылке» (просьба Влада 11.12.2026); в старом поле welcome — как было
+  assert.match(r.body, /דרך הכפתור/); assert.doesNotMatch(r.body, /דרך הקישור/); assert.match(r.welcome, /דרך הקישור/);
+  assert.match(c.onFollow('mc:2', { firstName: 'Аня' }).body, /по кнопке ниже/);
+  assert.match(c.onFollow('mc:3', { firstName: 'Анна', igUsername: 'x' }).body, /^Привет!.*по кнопке ниже и получите 25 AVA Coins/s);
 });

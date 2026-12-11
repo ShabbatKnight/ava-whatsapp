@@ -227,6 +227,8 @@ https://www.managewixbooking.com/booking/<токен>?locale=<he|en|ru>&language
 
 **Схема.** Клиент пишет в директ → ManyChat (Pro) правило Default Reply → действие External Request `POST https://ava-whatsapp-production.up.railway.app/mc/inbound` → сервер сразу отвечает `200 {}` и кладёт сообщение в `inbox` → после 40 с тишины модель отвечает → `draft`: черновик Владу в Telegram; `auto`: ManyChat API `POST https://api.manychat.com/fb/sending/sendContent` (`Authorization: Bearer <MC_API_TOKEN>`).
 
+**Ссылки — только кнопками (0.13.0, правило Влада 11.12.2026).** Длинных ссылок с метками в Direct/Messenger нет. Любой исходящий текст бота через ManyChat (`sendMc`: ответы ИИ, повтор приветствия на другом языке, ответы о бонусах, ответы Влада через бота) проходит `server/mcLinks.js`: каждая `https://`-ссылка (до 3) уходит URL-кнопкой, а из текста убирается вместе с разделителем перед ней; «по ссылке» → «по кнопке ниже» (he «דרך הכפתור», en «with the button below»). Подпись (≤ 20 знаков) — по адресу и языку текста: `pay.anivea.com/s/` → «Выбрать сессию», `?promo=IG25` → «Получить 25 коинов», `/gift` → «Подарочная карта», запись → «Записаться», иначе «Открыть ссылку». Метки (utm, promo, `/go/<token>`) остаются в адресе кнопки. Текст длиннее 640 знаков — двумя сообщениями (текст, затем «👇» с кнопками). В историю пишется текст + `[подпись] адрес`. Воронка Spot (`sendMcCard`) и приветствие (`/mc/follow` → `body` + `btn1`/`url1`) уже шлют кнопки. Статичные сценарии в интерфейсе ManyChat — то же правило: ссылка только кнопкой «Open website».
+
 **Тело External Request** (JSON; значения в `{{…}}` вставляются кнопкой переменных ManyChat):
 
 ```json
