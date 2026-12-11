@@ -8,6 +8,7 @@
 // Без MC_COINS=on ничего не начисляется (только уведомление «начислить вручную»).
 const { guidFrom } = require('./loyalty');
 const { esc } = require('./notify');
+const { buttonWording } = require('./mcLinks');
 
 const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}/i;
 const extractEmail = (text) => { const m = String(text || '').match(EMAIL_RE); return m ? m[0].toLowerCase() : null; };
@@ -76,6 +77,15 @@ const WELCOME_COMBO = {
   ru: (link, signup) => `${WELCOME_MINUTES.ru(link)}\n\nА если ещё и зарегистрируетесь на сайте — получите 25 AVA Coins и сможете оплатить ими часть этой сессии 👇\n${signup}`,
 };
 const WELCOME_VERSIONS = { v1: WELCOME, m1: WELCOME_MINUTES, m2: WELCOME_COMBO };
+// 0.13.0 — ссылки в приветствии кнопками (просьба Влада 11.12.2026: длинные ссылки в Direct выглядят плохо).
+// Подписи — ≤ 20 знаков (лимит Meta/ManyChat). btn1 — первая ссылка версии (IG25 у v1, личные минуты у m1/m2), btn2 — регистрация у m2.
+const WELCOME_BUTTONS = {
+  v1: { he: ['לקבלת 25 AVA Coins'], en: ['Get 25 AVA Coins'], ru: ['Получить 25 коинов'] },
+  m1: { he: ['לבחירת סשן'], en: ['Choose my session'], ru: ['Выбрать сессию'] },
+  m2: { he: ['לבחירת סשן', 'הרשמה + 25 Coins'], en: ['Choose my session', 'Sign up: +25 coins'], ru: ['Выбрать сессию', 'Регистрация +25'] },
+};
+// текст без ссылок (для сообщения с кнопками): шаблон с пустыми ссылками, лишние пустые строки убираем
+const stripLinks = (t) => t.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 // версии приветствия, где ссылка — личные бонусные минуты из терминала (а не регистрация с IG25)
 const MINUTES_VERSIONS = new Set(['m1', 'm2']);
 // версии, где вместе с минутами предлагается и регистрация с IG25 (в отчёте считаются и регистрации)
@@ -120,8 +130,20 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
     const lang = scriptLang(`${meta.firstName || ''} ${meta.lastName || ''} ${meta.igUsername || ''}`);
     const l = lang || 'he';
     const W = WELCOME_VERSIONS[version] || WELCOME;
-    const base = W[l](link || followLink(l), followLink(l, `follow-${WELCOME_VERSIONS[version] ? version : 'v1'}`));
-    return { lang: l, detected: Boolean(lang), version: WELCOME_VERSIONS[version] ? version : 'v1', text: lang ? base : `${base}\n\n${WELCOME_OTHER_LINE}` };
+    const v = WELCOME_VERSIONS[version] ? version : 'v1';
+    const urls = [link || followLink(l), followLink(l, `follow-${v}`)];
+    const base = W[l](urls[0], urls[1]);
+    const tail = lang ? '' : `\n\n${WELCOME_OTHER_LINE}`;
+    const body = `${buttonWording(stripLinks(W[l]('', '')))}${tail}`;
+    const caps = WELCOME_BUTTONS[v][l];
+    const buttons = caps.map((caption, i) => ({ caption, url: urls[i] }));
+    return { lang: l, detected: Boolean(lang), version: v, text: `${base}${tail}`, body, buttons };
+  }
+
+  // ответ /mc/follow: welcome — старый формат (текст со ссылками, для действующей автоматизации); body + btn/url — для сообщения с кнопками
+  function followReply(w) {
+    const [b1 = {}, b2 = {}] = w.buttons || [];
+    return { welcome: w.text, lang: w.lang, skip: false, body: w.body, btn1: b1.caption || '', url1: b1.url || '', btn2: b2.caption || '', url2: b2.url || '' };
   }
 
   function onFollow(key, meta) {
@@ -162,7 +184,7 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
     q.msgAdd.run(key, iso(), 'out', 'mc_welcome', w.text);
     q.kvSet.run(`mcminutes:${key}`, JSON.stringify({ code: link.code, url: link.url, at: iso() }));
     log('info', `ManyChat follow: приветствие ${version} (бонусные минуты${COMBO_VERSIONS.has(version) ? ' + IG25' : ''}, ссылка ${link.code}) ${w.detected ? w.lang : 'he+en (язык не определён)'}`, { phone: key });
-    return { welcome: w.text, lang: w.lang, skip: false };
+    return followReply(w);
   }
 
   function followCoins(key, meta, forceVersion = null) {
@@ -178,7 +200,7 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
     }
     q.msgAdd.run(key, iso(), 'out', 'mc_welcome', w.text);
     log('info', `ManyChat follow: приветствие B1 (${C.followPromo}) ${w.detected ? w.lang : 'he+en (язык не определён)'}`, { phone: key });
-    return { welcome: w.text, lang: w.lang, skip: false };
+    return followReply(w);
   }
 
   // личная ссылка бонусных минут, выданная контакту в приветствии m1 (или null)
@@ -373,4 +395,4 @@ function createMcCoins({ cfg, q, now, log, notifier, loyalty, sendMc, mcId, spot
   return { welcome, onFollow, onInbound, onStory, extractEmail, textLang, signupLink, followLink, markWelcomeSuppressed, minutesLink };
 }
 
-module.exports = { createMcCoins, extractEmail, textLang, scriptLang, WELCOME, WELCOME_MINUTES, WELCOME_COMBO, WELCOME_OTHER_LINE, T, WELCOME_VERSIONS, STORY_VERSIONS, MINUTES_VERSIONS, COMBO_VERSIONS };
+module.exports = { WELCOME_BUTTONS, createMcCoins, extractEmail, textLang, scriptLang, WELCOME, WELCOME_MINUTES, WELCOME_COMBO, WELCOME_OTHER_LINE, T, WELCOME_VERSIONS, STORY_VERSIONS, MINUTES_VERSIONS, COMBO_VERSIONS };

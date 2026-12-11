@@ -7,7 +7,8 @@ const { isNotOnWhatsApp } = require('./providers');
 const crypto2 = require('crypto');
 const { guard, markNew } = require('./ai');
 const { isMcKey, mcId, mcRules, CHANNEL_LABEL } = require('./manychat');
-const { createMcCoins, WELCOME, WELCOME_VERSIONS, MINUTES_VERSIONS, COMBO_VERSIONS } = require('./mcCoins');
+const { createMcCoins, WELCOME, WELCOME_VERSIONS, MINUTES_VERSIONS, COMBO_VERSIONS, textLang } = require('./mcCoins');
+const { splitLinks } = require('./mcLinks');
 const { createFunnel } = require('./funnel');
 const { createPaySales, createPayLinks } = require('./paySales');
 const { batchLangSwitch, LANG_NAME_RU, LANG_VERSIONS } = require('./langSwitch');
@@ -380,10 +381,18 @@ function createService({ cfg, store, provider, wix, now = () => Date.now(), noti
     if (!windowOpen(key)) throw new Error('24-часовое окно закрыто: в Instagram/Messenger бот писать не может');
     if (!manychat || !manychat.configured()) throw new Error('MC_API_TOKEN не задан');
     const meta = mcMeta(key);
-    const r = await manychat.sendText(mcId(key), meta.channel || 'instagram', text);
+    const ch = meta.channel || 'instagram';
+    // 0.13.0, правило Влада 11.12.2026: длинных ссылок в Direct/Messenger нет — каждая https-ссылка уходит кнопкой
+    const sp = splitLinks(text, textLang(text) || 'he');
+    let r;
+    if (sp.buttons.length && manychat.sendCard) {
+      // текст с кнопками — ≤ 640 знаков (Meta); длиннее — сначала текст, затем короткое сообщение с кнопками
+      if (sp.text.length > 640) { await manychat.sendText(mcId(key), ch, sp.text); r = await manychat.sendCard(mcId(key), ch, '👇', sp.buttons); } else r = await manychat.sendCard(mcId(key), ch, sp.text, sp.buttons);
+    } else r = await manychat.sendText(mcId(key), ch, text);
+    const logged = sp.buttons.length && manychat.sendCard ? `${sp.text}\n${sp.buttons.map((b) => `[${b.caption}] ${b.url}`).join('\n')}` : text;
     q.chatUpsert.run({ phone: key, inb: null, echo: null, out: iso() });
-    q.msgAdd.run(key, iso(), 'out', source, text);
-    log('info', `ManyChat: текст отправлен (${why})`, { phone: key });
+    q.msgAdd.run(key, iso(), 'out', source, logged);
+    log('info', `ManyChat: ${sp.buttons.length ? `текст + ${sp.buttons.length} кнопк.` : 'текст'} отправлен (${why})`, { phone: key });
     return r;
   }
   const sendTo = (key, text, why, source = 'sys') => (isMcKey(key) ? sendMc(key, text, why, source) : sendText(key, text, why, source));

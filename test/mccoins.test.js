@@ -245,3 +245,25 @@ test('Р10-3: сторис — в Wix уже «Instagram story mention (AVA Spot
   await t.service.handleMcStory(p({ first_name: 'Аня' }));
   assert.equal(t.W.earned.length, 1);
 });
+
+test('0.13.0: приветствие для кнопок — текст без ссылок, подписи ≤ 20 знаков, у m2 две кнопки', () => {
+  const { createMcCoins, WELCOME_BUTTONS } = require('../server/mcCoins');
+  for (const v of Object.keys(WELCOME_BUTTONS)) for (const l of ['he', 'en', 'ru']) for (const c of WELCOME_BUTTONS[v][l]) assert.ok([...c].length <= 20, `${v}.${l}: «${c}» длиннее 20`);
+  const cfg = { SITE_URL: 'https://www.anivea.com', MC: { coins: { mode: 'off', signupPath: '/account/my-account', followPromo: 'IG25', pendingDays: 7 } } };
+  const kv = new Map(); const msgs = [];
+  const q = { kvGet: { get: (k) => (kv.has(k) ? { v: kv.get(k) } : undefined) }, kvSet: { run: (k, v) => kv.set(k, v) },
+    coinsFollowByKey: { get: () => undefined }, msgHasSource: { get: () => undefined }, msgAdd: { run: (...a) => msgs.push(a) } };
+  const c = createMcCoins({ cfg, q, now: () => Date.now(), log: () => {}, notifier: null, loyalty: null, sendMc: () => {}, mcId: (k) => k });
+  const r = c.onFollow('mc:1', { firstName: 'John' });
+  assert.equal(r.skip, false);
+  assert.match(r.welcome, /https:\/\/www\.anivea\.com\/he\/account\/my-account\?promo=IG25/, 'старое поле welcome — со ссылкой');
+  assert.doesNotMatch(r.body, /https?:/);
+  assert.match(r.body, /👇\n\nPrefer English or Russian\?/);
+  assert.equal(r.btn1, 'לקבלת 25 AVA Coins');
+  assert.match(r.url1, /promo=IG25/);
+  assert.equal(r.btn2, ''); assert.equal(r.url2, '');
+  // текст при кнопке: «по кнопке», а не «по ссылке» (просьба Влада 11.12.2026); в старом поле welcome — как было
+  assert.match(r.body, /דרך הכפתור/); assert.doesNotMatch(r.body, /דרך הקישור/); assert.match(r.welcome, /דרך הקישור/);
+  assert.match(c.onFollow('mc:2', { firstName: 'Аня' }).body, /по кнопке ниже/);
+  assert.match(c.onFollow('mc:3', { firstName: 'Анна', igUsername: 'x' }).body, /^Привет!.*по кнопке ниже и получите 25 AVA Coins/s);
+});
